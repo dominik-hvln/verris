@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { Role, ServerStatus, SubscriptionStatus } from '@verris/database';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { niewyciszonyWhere } from '../status/wyciszenie.js';
 import { MailerService } from '../mail/mailer.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { LiveReadinessService } from './live-readiness.service.js';
@@ -66,8 +67,9 @@ export class OpsWatchdogScheduler {
   async checkNodes(): Promise<void> {
     try {
       const now = Date.now();
+      // Paczka 137 — węzeł wyciszony przez operatora nie wysyła e-maili „offline” (alarm byłby co kilka godzin).
       const servers = await this.prisma.server.findMany({
-        where: { status: { in: [ServerStatus.ACTIVE, ServerStatus.MAINTENANCE] } },
+        where: { status: { in: [ServerStatus.ACTIVE, ServerStatus.MAINTENANCE] }, ...niewyciszonyWhere(new Date(now)) },
         select: { id: true, name: true, hostname: true, lastHeartbeatAt: true },
       });
 

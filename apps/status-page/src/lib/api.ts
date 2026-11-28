@@ -1,4 +1,6 @@
 export type ServiceState = 'OK' | 'DEGRADED' | 'DOWN';
+/** Stan jednej usługi; MAINTENANCE — wszystkie jej serwery w pracach serwisowych (paczka 137). */
+export type UslugaState = ServiceState | 'MAINTENANCE';
 /** MAINTENANCE — dzień planowanych prac bez awarii. */
 export type DayState = ServiceState | 'NO_DATA' | 'MAINTENANCE';
 
@@ -20,7 +22,9 @@ export interface HourDto {
 export interface PublicServiceDto {
   key: string;
   name: string;
-  state: ServiceState;
+  state: UslugaState;
+  /** Paczka 137 — np. „Problem dotyczy części stron – pozostałe działają.” (starsze API: brak pola). */
+  komunikat?: string | null;
   uptime90Pct: number | null;
   /** Średni czas odpowiedzi z ostatnich 24 h. */
   avgLatencyMs: number | null;

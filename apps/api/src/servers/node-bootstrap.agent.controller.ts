@@ -64,7 +64,8 @@ export class NodeBootstrapAgentController {
       apiBaseUrl: this.apiBaseUrl(),
       bootstrapToken: token,
       serverId: found.server.id,
-      stackEnv: stosJakoEnv(await this.stos.pobierz()),
+      // Paczka 137 — nadpisanie serwera WWW z karty węzła (np. Apache bez licencji LiteSpeed) już przy instalacji.
+      stackEnv: stosJakoEnv(await this.stos.pobierzDlaWezla(found.server.id)),
       hostname: srv?.hostname ?? null,
     });
   }

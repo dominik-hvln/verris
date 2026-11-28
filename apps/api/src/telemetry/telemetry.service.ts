@@ -253,6 +253,7 @@ export class TelemetryService {
           link: '/nodes/aktualizacje',
           waga: nowe.poprawki.some((p) => p.waga === 'Critical') ? 'krytyczny' : 'ostrzezenie',
           cooldownMin: COOLDOWN_ALARMU_AKTUALIZACJI_MIN,
+          serverId,
         });
       }
       if (nowe.custombuild.length) {
@@ -265,6 +266,7 @@ export class TelemetryService {
           link: '/nodes/aktualizacje',
           waga: 'info',
           cooldownMin: COOLDOWN_ALARMU_AKTUALIZACJI_MIN,
+          serverId,
         });
       }
     } catch (err) {

@@ -94,6 +94,9 @@ export interface ServerSummaryDto {
   maintenanceReason: string | null;
   maintenanceStartedAt: string | null;
   maintenanceStartedById: string | null;
+  // Paczka 137 — wyciszenie węzła (bez alarmów i czerwonego statusu publicznego; SLA bez zmian).
+  wyciszonyDo?: string | null;
+  wyciszeniePowod?: string | null;
 
   createdAt: string;
   updatedAt: string;

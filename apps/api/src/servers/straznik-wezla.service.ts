@@ -39,6 +39,21 @@ export const KLUCZ_RESTARTU = 'straznik.restartWezla';
 /** Naprawa bez wyniku dłużej niż tyle — alarm „naprawa utknęła” (drabina trwa najwyżej kilka minut). */
 export const UTKNIETA_MIN = 15;
 
+/**
+ * Paczka 137 — klucz deduplikacji alarmu strażnika: węzeł + rodzaj problemu + stan. Dotąd był w nim UUID zdarzenia
+ * (`straznik:<id zdarzenia>:<stan>`), a strażnik zakłada nowe zdarzenie przy każdej próbie naprawy (co ODSTEP_NAPRAW_S
+ * = 30 min w verris-straznik.sh) — cooldown nigdy nie działał i ta sama awaria (np. LiteSpeed bez licencji) dawała
+ * ntfy co pół godziny przez całą dobę.
+ */
+export function kluczAlarmuStraznika(serverId: string, rodzaj: string, stan: string): string {
+  return `straznik:${serverId}:${rodzaj}:${stan}`;
+}
+
+/** Krytyczny alarm tej samej awarii powtarza się najwyżej co 6 h (żeby nie zginęła), informacyjny raz na dobę. */
+export function cooldownAlarmuStraznika(waga: WagaAlarmu): number {
+  return waga === 'krytyczny' ? 6 * 60 : 24 * 60;
+}
+
 export class KrokStraznikaDto {
   @IsString() @MaxLength(40) at!: string;
   @IsString() @MaxLength(200) krok!: string;
@@ -160,12 +175,13 @@ export class StraznikWezlaService {
     const t = tytuly[z.stan];
     if (!t) return;
     await this.alarmy.wyslij({
-      klucz: `straznik:${z.id}:${z.stan}`,
+      klucz: kluczAlarmuStraznika(server.id, z.rodzaj, z.stan),
       tytul: t[0],
       tresc: trescAlarmu(z),
       link: `/nodes/${server.id}?sekcja=uslugi#straznik`,
       waga: t[1],
-      cooldownMin: 24 * 60,
+      cooldownMin: cooldownAlarmuStraznika(t[1]),
+      serverId: server.id,
     });
   }
 
@@ -183,7 +199,7 @@ export class StraznikWezlaService {
       const wezel = z.server.name ?? z.server.hostname ?? z.server.id;
       const wyslano = await this.alarmy
         .wyslij({
-          klucz: `straznik:${z.id}:utknelo`,
+          klucz: kluczAlarmuStraznika(z.server.id, z.rodzaj, `utknelo-${z.stan}`),
           tytul:
             z.stan === 'restart'
               ? `Węzeł ${wezel}: nie zgłosił się po restarcie przez strażnika`
@@ -191,7 +207,9 @@ export class StraznikWezlaService {
           tresc: `${trescAlarmu(z)}\n\nOstatni raport: ${z.updatedAt.toISOString()}. Sprawdź węzeł ręcznie.`,
           link: `/nodes/${z.server.id}?sekcja=uslugi#straznik`,
           waga: 'krytyczny',
+          // Ta sama utknięta naprawa pasuje do zapytania co 5 min — przypomnienie raz na dobę, jak dotąd.
           cooldownMin: 24 * 60,
+          serverId: z.server.id,
         })
         .catch((e: Error) => {
           this.logger.error(`alarm utkniętej naprawy ${z.id}: ${e.message}`);

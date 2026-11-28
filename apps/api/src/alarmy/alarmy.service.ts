@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MailerService } from '../mail/mailer.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { alarmOpsTemplate } from '../mail/templates/ops-notifications.js';
+import { wezelWyciszony } from '../status/wyciszenie.js';
 
 export type WagaAlarmu = 'krytyczny' | 'ostrzezenie' | 'info';
 
@@ -17,6 +18,11 @@ export interface Alarm {
   link: string;
   waga: WagaAlarmu;
   cooldownMin?: number;
+  /**
+   * Paczka 137 — węzeł, którego dotyczy alarm. Gdy węzeł jest wyciszony (Server.wyciszonyDo), alarm zostaje tylko
+   * jako powiadomienie w panelu admina (z dopiskiem), bez e-maili i ntfy — węzeł testowy nie budzi nikogo w nocy.
+   */
+  serverId?: string;
 }
 
 /** Akcja dziennika, po której liczymy okno deduplikacji (bez osobnej tabeli). */
@@ -51,7 +57,14 @@ export class AlarmyService {
       select: { id: true },
     });
     if (niedawno) return false;
-    await this.audit.record({ action: AKCJA_ALARMU, details: { klucz: a.klucz, tytul: a.tytul, waga: a.waga } });
+    const wezel = a.serverId
+      ? await this.prisma.server.findUnique({ where: { id: a.serverId }, select: { wyciszonyDo: true } })
+      : null;
+    const wyciszony = wezelWyciszony(wezel);
+    await this.audit.record({
+      action: AKCJA_ALARMU,
+      details: { klucz: a.klucz, tytul: a.tytul, waga: a.waga, ...(a.serverId ? { serverId: a.serverId } : {}), ...(wyciszony ? { wyciszony: true } : {}) },
+    });
 
     const admini = await this.prisma.user.findMany({
       where: { role: Role.ADMIN, anonymizedAt: null, loginBlocked: false },
@@ -64,12 +77,13 @@ export class AlarmyService {
           userId: u.id,
           category: 'SYSTEM',
           severity: a.waga === 'krytyczny' ? 'critical' : a.waga === 'ostrzezenie' ? 'warning' : 'info',
-          title: a.tytul.slice(0, 200),
+          title: (wyciszony ? `[węzeł wyciszony] ${a.tytul}` : a.tytul).slice(0, 200),
           body: a.tresc.slice(0, 2000),
           link: a.link,
         })),
       })
       .catch((e: Error) => this.logger.error(`alarm ${a.klucz}: powiadomienia w panelu: ${e.message}`));
+    if (wyciszony) return true;
     await Promise.all(
       admini.map((u) =>
         this.mailer

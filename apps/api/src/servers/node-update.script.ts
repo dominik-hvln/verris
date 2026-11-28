@@ -9,7 +9,8 @@
  * 21.10 — tryb `UPD_TRYB=bezpieczenstwo` (weryfikator aktualizacji, panel admina „Aktualizacje bezpieczeństwa”):
  * zamiast pełnej aktualizacji tylko poprawki bezpieczeństwa z repozytoriów (`dnf -y upgrade --security`, a przy
  * `UPD_CVE` — `dnf -y upgrade --cve <CVE>` dla każdego), opcjonalnie składniki CustomBuild (`UPD_CUSTOMBUILD=1`),
- * potem łagodny restart LiteSpeed (procesy lsphp przechodzą na nowe binaria alt-php), strażnik i odświeżenie raportu.
+ * potem łagodny restart LiteSpeed (procesy lsphp przechodzą na nowe binaria alt-php; na węźle tymczasowo na Apache –
+ * apachectl graceful, paczka 137), strażnik i odświeżenie raportu.
  *
  * Bezpieczeństwo: NIE robimy automatycznego rebootu w tym zadaniu (agent lease
  * mógłby zostać przerwany). Jeśli aktualizacja kernela wymaga restartu,
@@ -97,7 +98,14 @@ if [ "$TRYB" = "bezpieczenstwo" ]; then
   fi
   # 1d) Łagodny restart LiteSpeed — procesy lsphp przechodzą na nowe binaria alt-php (te same polecenia lswsctrl,
   #     których panel używa przy instalacji LiteSpeed; https://docs.litespeedtech.com/lsws/cp/directadmin/).
-  if [ -x /usr/local/lsws/bin/lswsctrl ]; then
+  #     Paczka 137 — węzeł tymczasowo na Apache (VERRIS_WEBSERVER=apache z manifestu węzła, beta bez licencji LiteSpeed):
+  #     apachectl graceful (procesy mod_lsapi przechodzą na nowe alt-php), a lswsctrl nie jest wołany — po wygaśnięciu
+  #     licencji binarka zostaje, a restart kończy się błędem i zatrzymywał falę. [do weryfikacji: docs.cloudlinux.com mod_lsapi]
+  WWW_WEZLA="$( . /etc/verris-stack.env 2>/dev/null; echo "\${VERRIS_WEBSERVER:-}" )"
+  if [ "$WWW_WEZLA" = "apache" ]; then
+    { apachectl graceful >/dev/null 2>&1 || systemctl reload httpd >/dev/null 2>&1; } || blad "przeładowanie Apache (apachectl graceful / systemctl reload httpd)"
+    log "Apache: łagodne przeładowanie po poprawkach (węzeł tymczasowo bez LiteSpeed)."
+  elif [ -x /usr/local/lsws/bin/lswsctrl ]; then
     /usr/local/lsws/bin/lswsctrl restart >/dev/null 2>&1 || blad "restart LiteSpeed (lswsctrl restart)"
     log "LiteSpeed: łagodny restart po poprawkach."
   fi

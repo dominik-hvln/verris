@@ -455,6 +455,25 @@ WATCHDOG_USLUGI = {
     "sshd": ["sshd.service"],
 }
 SYSTEMCTL_BIN = "systemctl"
+STACK_ENV = "/etc/verris-stack.env"
+
+def webserver_wezla():
+    # Paczka 137 — VERRIS_WEBSERVER z manifestu węzła (nadpisanie per węzeł w panelu). Brak pliku = "" (jak LiteSpeed).
+    try:
+        with open(STACK_ENV) as fh:
+            for line in fh:
+                if line.startswith("VERRIS_WEBSERVER="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except Exception:
+        pass
+    return ""
+
+def jednostki_uslugi(klucz, jednostki):
+    # Paczka 137 — węzeł tymczasowo na Apache (beta bez licencji LiteSpeed): „www” = najpierw httpd. Wyłączony lsws jest
+    # nadal załadowaną jednostką i bez tej kolejności panel pokazywałby jego stan zamiast działającego Apache.
+    if klucz == "www" and webserver_wezla() == "apache":
+        return sorted(jednostki, key=lambda j: j != "httpd.service")
+    return jednostki
 
 def services_block():
     import shutil, subprocess
@@ -462,7 +481,7 @@ def services_block():
         return None
     out = []
     for klucz, jednostki in WATCHDOG_USLUGI.items():
-        for j in jednostki:
+        for j in jednostki_uslugi(klucz, jednostki):
             try:
                 r = subprocess.run([SYSTEMCTL_BIN, "show", j, "--property=LoadState,ActiveState,UnitFileState"],
                                    capture_output=True, text=True, timeout=10)

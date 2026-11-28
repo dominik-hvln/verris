@@ -16,6 +16,7 @@ import { RuntimeErrorTracker } from './runtime-error-tracker.service.js';
 import { KOPIA_KONTA_ALERT_DNI } from '@verris/contracts';
 import { warunekKontaBezSwiezejKopii } from '../servers/kopie-kont.js';
 import { uslugiNieDzialajaceFloty } from '../servers/uslugi-wezla.js';
+import { niewyciszonyWhere } from '../status/wyciszenie.js';
 
 /**
  * F-13: produces a Prometheus text-format metrics snapshot. We emit a small,
@@ -89,15 +90,21 @@ export class MetricsService {
       lines.push(`verris_servers_total{status="${status}"} ${value}`);
     }
 
+    // Paczka 137 — węzeł wyciszony przez operatora (Server.wyciszonyDo) nie alarmuje w Grafanie: heartbeat, usługi
+    // i otwarte incydenty sond. Liczba wyciszonych węzłów jest osobną serią, żeby wyciszenie nie było niewidoczne.
+    const teraz = new Date(now);
     const staleHeartbeats = await this.prisma.server.count({
       where: {
         status: ServerStatus.ACTIVE,
-        OR: [
-          { lastHeartbeatAt: null },
-          { lastHeartbeatAt: { lt: new Date(now - 5 * 60 * 1000) } },
+        AND: [
+          { OR: [{ lastHeartbeatAt: null }, { lastHeartbeatAt: { lt: new Date(now - 5 * 60 * 1000) } }] },
+          niewyciszonyWhere(teraz),
         ],
       },
     });
+    const wyciszone = await this.prisma.server.count({ where: { wyciszonyDo: { gt: teraz } } });
+    write(lines, 'verris_servers_muted', 'Nodes muted by an operator (no alerts, no public outage)', 'gauge');
+    lines.push(`verris_servers_muted ${wyciszone}`);
     write(
       lines,
       'verris_servers_stale_heartbeat',
@@ -110,7 +117,7 @@ export class MetricsService {
     // Całkowita liczba emitowana zawsze (zdrowie = jawne 0); seria per węzeł i usługa — do opisu alertu.
     const nieDzialaja = uslugiNieDzialajaceFloty(
       await this.prisma.server.findMany({
-        where: { status: ServerStatus.ACTIVE, uslugiStanAt: { not: null } },
+        where: { status: ServerStatus.ACTIVE, uslugiStanAt: { not: null }, ...niewyciszonyWhere(teraz) },
         select: { id: true, name: true, status: true, uslugiStan: true, uslugiStanAt: true },
       }),
       now,
@@ -401,7 +408,9 @@ export class MetricsService {
 
     const openIncidentsBySeverity = await this.prisma.probeIncident.groupBy({
       by: ['severity'],
-      where: { status: IncidentStatus.OPEN },
+      // Incydent wyciszonego węzła dalej istnieje (SLA), ale nie budzi alertu VerrisOpenMajorIncident.
+      // (Jawne OR zamiast NOT: NULL w wyciszonyDo daje w SQL NULL, a NOT(NULL) odrzucałby też zwykłe węzły.)
+      where: { status: IncidentStatus.OPEN, probe: { OR: [{ serverId: null }, { server: niewyciszonyWhere(teraz) }] } },
       _count: { _all: true },
     });
     write(

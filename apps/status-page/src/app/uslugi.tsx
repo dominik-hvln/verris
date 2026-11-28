@@ -1,4 +1,4 @@
-import type { PublicIncidentDto, PublicMaintenanceDto, PublicServiceDto, ServiceState } from '@/lib/api';
+import type { PublicIncidentDto, PublicMaintenanceDto, PublicServiceDto, UslugaState } from '@/lib/api';
 import { dzienKrotko, pct, plForm } from '@/lib/format';
 import { OPIS_KLASY, pierwszyPomiar, poczatekPomiarow, zdarzeniaDni } from '@/lib/widok';
 import { DNI_NA_TELEFONIE, PasekDni } from './pasek-dni';
@@ -20,7 +20,11 @@ const NOTATKI: Record<string, string> = {
   dns: 'serwery nazw',
 };
 
-const STAN_USLUGI: Record<ServiceState, string> = { OK: 'działa', DEGRADED: 'spowolnienie', DOWN: 'awaria' };
+const STAN_USLUGI: Record<UslugaState, string> = { OK: 'działa', DEGRADED: 'spowolnienie', DOWN: 'awaria', MAINTENANCE: 'prace serwisowe' };
+
+/** Paczka 137 — awaria części serwerów usługi to „częściowa awaria”, nie spowolnienie i nie awaria całości. */
+const etykietaStanu = (s: PublicServiceDto) =>
+  s.state === 'DEGRADED' && s.komunikat?.startsWith('Problem dotyczy części') ? 'częściowa awaria' : (STAN_USLUGI[s.state] ?? s.state);
 
 const ileDni = (n: number) => `${n} ${plForm(n, 'dzień', 'dni', 'dni')}`;
 
@@ -66,13 +70,14 @@ export function Uslugi({
                   {s.name}
                   {s.state !== 'OK' ? (
                     <span className="sv-chip" data-state={s.state}>
-                      {STAN_USLUGI[s.state]}
+                      {etykietaStanu(s)}
                     </span>
                   ) : (
                     <span className="st-sr">: {STAN_USLUGI[s.state]}</span>
                   )}
                 </strong>
                 <span>{NOTATKI[s.key]}</span>
+                {s.komunikat ? <span className="sv-komunikat">{s.komunikat}</span> : null}
               </div>
               <PasekDni
                 nazwa={s.name}

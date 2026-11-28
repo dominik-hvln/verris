@@ -256,7 +256,15 @@ export class SlaCreditScheduler {
     if (credited > 0) this.logger.log(`SLA credits: przyznano ${credited} rekompensat za ${periodKey}.`);
   }
 
-  /** Przedziały niedostępności per serwer — wyłącznie incydenty MAJOR, rozwiązane. */
+  /**
+   * Przedziały niedostępności per serwer — incydenty MAJOR sond TEGO węzła (konto klienta → Account.serverId), więc
+   * awaria jednego węzła nie obniża SLA klientów innych węzłów.
+   *
+   * Paczka 137 — także incydenty jeszcze OTWARTE: przestój, który trwał przez koniec miesiąca (np. węzeł leżący
+   * kilka dni), dotąd nie liczył się wcale, dopóki ktoś go nie zamknął — a rozliczenie biegnie tylko kilka dni po
+   * końcu miesiąca. Otwarty incydent liczymy do ostatniej próbki sondy (dowód, że wciąż nie działa); sonda wyłączona
+   * albo węzeł bez pomiarów nie „nabija” przestoju w nieskończoność. Wyciszenie węzła niczego tu nie zmienia (§15).
+   */
   private async downtimeIntervals(
     serverIds: string[],
     from: Date,
@@ -264,13 +272,15 @@ export class SlaCreditScheduler {
   ): Promise<Map<string, Interval[]>> {
     const incidents = await this.prisma.probeIncident.findMany({
       where: {
-        status: IncidentStatus.RESOLVED,
         severity: IncidentSeverity.MAJOR,
-        resolvedAt: { not: null, gt: from },
         startedAt: { lt: to },
         probe: { serverId: { in: serverIds } },
+        OR: [
+          { status: IncidentStatus.RESOLVED, resolvedAt: { not: null, gt: from } },
+          { status: IncidentStatus.OPEN, probe: { lastSampleAt: { gt: from } } },
+        ],
       },
-      include: { probe: { select: { serverId: true } } },
+      include: { probe: { select: { serverId: true, lastSampleAt: true } } },
     });
 
     const byServer = new Map<string, Interval[]>();
@@ -278,7 +288,8 @@ export class SlaCreditScheduler {
       const serverId = inc.probe.serverId;
       if (!serverId) continue; // zapytanie filtruje po węzłach — sonda platformy tu nie trafi
       const list = byServer.get(serverId) ?? [];
-      list.push({ start: inc.startedAt, end: inc.resolvedAt ?? inc.startedAt });
+      const koniec = inc.status === IncidentStatus.OPEN ? (inc.probe.lastSampleAt ?? inc.startedAt) : (inc.resolvedAt ?? inc.startedAt);
+      list.push({ start: inc.startedAt, end: koniec });
       byServer.set(serverId, list);
     }
     // Równoległe sondy tego samego serwera dają nakładające się incydenty —

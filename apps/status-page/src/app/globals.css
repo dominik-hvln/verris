@@ -275,6 +275,9 @@ a:hover {
 .sv-kropka[data-state='NONE'] {
   background: var(--muted);
 }
+.sv-kropka[data-state='MAINTENANCE'] {
+  background: var(--maint);
+}
 .sv-kropka-duza {
   width: 11px;
   height: 11px;
@@ -364,6 +367,12 @@ a:hover {
 }
 .sv-chip[data-state='DOWN'] {
   color: var(--bad-text);
+}
+.sv-chip[data-state='MAINTENANCE'] {
+  color: var(--maint);
+}
+.sv-nazwa > span.sv-komunikat {
+  color: var(--strong);
 }
 .sv-pasek {
   position: relative;

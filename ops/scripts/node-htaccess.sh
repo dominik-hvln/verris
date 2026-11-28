@@ -16,6 +16,10 @@
 #   Znacznik w istniejących polach, bo mapowanie payloadu siedzi w agencie na węźle.
 #   HT_PHP       (write) wersja PHP katalogu z CloudLinux alt-php, np. 83, albo pusta — wg dokumentacji
 #                LiteSpeed (DirectAdmin → PHP): <IfModule LiteSpeed> AddHandler application/x-httpd-alt-php83 .php
+#                Paczka 137 — węzeł tymczasowo na Apache (beta bez licencji LiteSpeed, CloudLinux mod_lsapi): ten sam
+#                AddHandler także w <IfModule lsapi_module> [do weryfikacji: docs.cloudlinux.com → mod_lsapi PRO, nazwa
+#                modułu i handler alt-php]. Odczyt bierze AddHandler z dowolnego bloku, więc pliki sprzed paczki (sam
+#                blok LiteSpeed) czyta się jak dotąd. Sonda PHP niżej cofa plik, gdy serwer nie poda oczekiwanej wersji.
 # Plik czyta i zapisuje klient (runuser) — dowiązanie symboliczne nie wyprowadzi roota poza konto.
 # Po zapisie kontrola strony: gdy serwer zaczyna odpowiadać 5xx, poprzedni plik wraca.
 # Wynik: VERRIS_HTACCESS=<base64 JSON {indexes,hsts,e403,e404,e500}>.
@@ -119,7 +123,8 @@ else:
     for k in ("403", "404", "500"):
         if e["HT_E" + k]: nowy.append("ErrorDocument %s %s" % (k, e["HT_E" + k]))
     if e.get("HT_PHP"):
-        nowy += ["<IfModule LiteSpeed>", "AddHandler application/x-httpd-alt-php%s .php" % e["HT_PHP"], "</IfModule>"]
+        h = "AddHandler application/x-httpd-alt-php%s .php" % e["HT_PHP"]
+        nowy += ["<IfModule LiteSpeed>", h, "</IfModule>", "<IfModule lsapi_module>", h, "</IfModule>"]
     while reszta and not reszta[0].strip(): reszta.pop(0)
     wynik = ([POCZ, "# Ustawienia z panelu Verris — zmieniaj je w panelu, nie tutaj."] + nowy + [KON, ""] if nowy else []) + reszta
     out = "\n".join(wynik).rstrip("\n")

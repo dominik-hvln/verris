@@ -1234,6 +1234,7 @@ export class NodeTasksService {
         link: `/nodes/${serverId}?sekcja=konta#zgodnosc-kont`,
         waga: 'ostrzezenie',
         cooldownMin: 60,
+        serverId,
       });
     } catch (err) {
       this.logger.warn(`alarm porządku po przeniesieniu: ${(err as Error).message}`);
@@ -1260,6 +1261,7 @@ export class NodeTasksService {
         link: `/nodes/${serverId}?sekcja=uslugi#straznik`,
         waga: 'ostrzezenie',
         cooldownMin: 60,
+        serverId,
       });
     } catch (err) {
       this.logger.warn(`alarm błędu systemowego węzła ${serverId}: ${(err as Error).message}`);

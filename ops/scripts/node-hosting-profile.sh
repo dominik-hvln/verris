@@ -27,6 +27,23 @@ if [ -r /etc/verris-stack.env ]; then
 fi
 BRAK_MANIFESTU="brak /etc/verris-stack.env (manifest wersji floty) — uruchom agenta zadań albo onboard"
 
+# Paczka 137 — serwer WWW węzła z manifestu (VERRIS_WEBSERVER; nadpisanie per węzeł z karty węzła w panelu admina).
+# „apache” = tryb TYMCZASOWY na czas bety bez licencji LiteSpeed: Apache z CloudLinux mod_lsapi, PHP alt-php (PHP Selector,
+# CageFS i LVE działają jak przy LiteSpeed). Wtedy profil nie dotyka LiteSpeed (lswsctrl, LSCache, Per-Client Throttling,
+# handlery alt-php w httpd_config.xml) i wyłącza jednostkę lsws, żeby nie walczyła z httpd o porty 80/443.
+# Decyzja zależy od manifestu, nie od istnienia lswsctrl: po wygaśnięciu licencji binarka zostaje, a serwer nie działa.
+# Runbook: docs/ops/RUNBOOK_WEZEL_TYMCZASOWO_APACHE.md. [do weryfikacji: docs.directadmin.com / docs.cloudlinux.com]
+www_apache() { [ "${VERRIS_WEBSERVER:-}" = "apache" ]; }
+lsws_dostepny() { ! www_apache && [ -x /usr/local/lsws/bin/lswsctrl ]; }
+# Przeładowanie serwera WWW po zmianie konfiguracji: Apache – graceful (bez zrywania połączeń), LiteSpeed – lswsctrl restart.
+przeladuj_www() {
+  if www_apache; then
+    apachectl graceful >/dev/null 2>&1 || systemctl reload httpd >/dev/null 2>&1
+  elif [ -x /usr/local/lsws/bin/lswsctrl ]; then
+    /usr/local/lsws/bin/lswsctrl restart >/dev/null 2>&1
+  fi
+}
+
 # Decyzja 2026-09-29 — panel DA (:2222) tylko z control-plane. Linię VERRIS_CONTROL_PLANE_IPS / VERRIS_DA_ADMIN_ALLOW
 # podmienia API przy wydaniu skryptu (GET /agent/tasks/hosting-profile/script, env API o tych samych nazwach);
 # przy ręcznym uruchomieniu — z env. Lista IPv4/IPv6/CIDR po przecinku. Pusty control-plane = zapora bez zmian.
@@ -118,7 +135,9 @@ preflight_stack() {
     log_warn "DirectAdmin nie wykryty — sekcja CustomBuild zostanie pominięta"
   fi
 
-  if [ -x /usr/local/lsws/bin/lswsctrl ]; then
+  if www_apache; then
+    log_info "Serwer WWW: Apache (tryb tymczasowy bez licencji LiteSpeed, VERRIS_WEBSERVER=apache)"
+  elif [ -x /usr/local/lsws/bin/lswsctrl ]; then
     log_ok "LiteSpeed (lswsctrl)"
   else
     log_warn "LiteSpeed nie wykryty — restart LS zostanie pominięty"
@@ -705,7 +724,7 @@ configure_directadmin_custombuild() {
     return 0
   fi
 
-  echo "--- DirectAdmin CustomBuild (LiteSpeed + LSPHP) ---"
+  echo "--- DirectAdmin CustomBuild (serwer WWW ${VERRIS_WEBSERVER:-?} + PHP) ---"
   CB="/usr/local/directadmin/custombuild"
   BUILD="$(custombuild_bin "$CB" || true)"
   if [ -z "$BUILD" ]; then
@@ -720,6 +739,12 @@ configure_directadmin_custombuild() {
   [ -n "$webserver" ] && log_info "CustomBuild webserver=$webserver"
 
   cb_set_option webserver "${VERRIS_WEBSERVER:?$BRAK_MANIFESTU}"
+  if www_apache; then
+    # Paczka 137 — PHP przez mod_lsapi (CloudLinux): CustomBuild php1_mode=lsphp przy webserver=apache buduje mod_lsapi,
+    # a alt-php z PHP Selectora obsługuje ten sam handler. [do weryfikacji: docs.directadmin.com (CustomBuild php1_mode)
+    # / docs.cloudlinux.com (mod_lsapi PRO na DirectAdmin)]
+    cb_set_option php1_mode lsphp
+  fi
 
   php_release="$(cb_option_value php1_release)"
   if [ -z "$php_release" ]; then
@@ -748,8 +773,10 @@ configure_directadmin_custombuild() {
     return 0
   fi
 
+  local build_www=litespeed
+  www_apache && build_www=apache
   if [ "$DRY_RUN" = "1" ]; then
-    log_info "dry-run: custombuild build clean && build php n && build litespeed"
+    log_info "dry-run: custombuild build clean && build php n && build $build_www"
     return 0
   fi
 
@@ -768,7 +795,14 @@ configure_directadmin_custombuild() {
     # Składnia CustomBuild 2 wg dokumentacji DA: ./build clean, ./build php, ./build litespeed.
     run "cd $CB && $BUILD clean"
     run "cd $CB && $BUILD php"
-    run "cd $CB && $BUILD litespeed"
+    if www_apache; then
+      # Paczka 137 — Apache zamiast LiteSpeed: build apache, potem rewrite_confs (vhosty pod nowy serwer WWW).
+      # [do weryfikacji: docs.directadmin.com (CustomBuild: ./build apache, ./build rewrite_confs)]
+      run "cd $CB && $BUILD apache"
+      run "cd $CB && $BUILD rewrite_confs"
+    else
+      run "cd $CB && $BUILD litespeed"
+    fi
     log_ok "CustomBuild build zakończony"
   else
     log_skip "CustomBuild build — pominięty przez operatora"
@@ -968,7 +1002,50 @@ ensure_hosting_core_services() {
   fi
 }
 
+# Paczka 137 — tryb Apache: jednostka lsws wyłączona (po wygaśnięciu licencji i tak nie wystartuje, a włączona zajmowałaby
+# porty 80/443 albo podnosiła się co minutę przez strażnika), httpd włączony i uruchomiony. Przy powrocie na LiteSpeed profil
+# httpd NIE wyłącza (jednostka bywa aliasem lsws) — kroki ręczne w runbooku. [do weryfikacji: docs.directadmin.com — jednostki httpd/lsws]
+configure_apache_zamiast_litespeed() {
+  echo "--- Serwer WWW: Apache (tymczasowo, bez licencji LiteSpeed) ---"
+  if [ "$PREFLIGHT_ONLY" = "1" ] || [ "$DRY_RUN" = "1" ]; then
+    log_info "dry-run: systemctl disable --now lsws; systemctl enable --now httpd"
+    return 0
+  fi
+  # Najpierw httpd: bez zbudowanego Apache (np. profil z --skip-build) lsws zostaje nietknięty – nie wyłączamy
+  # jedynego serwera WWW, zanim jest czym go zastąpić.
+  if ! systemd_unit_exists httpd; then
+    if [ "$SKIP_BUILD" = "1" ]; then
+      log_fail "Apache: brak jednostki httpd — uruchom profil BEZ --skip-build (CustomBuild: build apache); lsws bez zmian"
+    else
+      log_fail "Apache: brak jednostki httpd po CustomBuild — sprawdź ./build apache; lsws bez zmian"
+    fi
+    return 0
+  fi
+  # Na DirectAdmin z LiteSpeed httpd.service bywa aliasem lsws — wtedy Apache nie jest zbudowany, a „disable lsws”
+  # zatrzymałby jedyny serwer WWW. [do weryfikacji: docs.directadmin.com — jednostki po ./build apache]
+  if [ "$(systemctl show -p Id --value httpd 2>/dev/null)" = "lsws.service" ]; then
+    log_fail "Apache: httpd.service wskazuje na LiteSpeed (lsws) — Apache niezbudowany (./build apache); lsws bez zmian"
+    return 0
+  fi
+  if systemd_unit_exists lsws; then
+    if systemctl disable --now lsws >/dev/null 2>&1; then
+      log_ok "LiteSpeed (lsws) zatrzymany i wyłączony"
+    else
+      log_warn "systemctl disable --now lsws zwrócił błąd"
+    fi
+  fi
+  if systemctl enable --now httpd >/dev/null 2>&1 && systemctl is-active --quiet httpd; then
+    log_ok "Apache (httpd) włączony i działa"
+  else
+    log_fail "Apache (httpd) nie wystartował — systemctl status httpd, apachectl configtest"
+  fi
+}
+
 configure_litespeed() {
+  if www_apache; then
+    configure_apache_zamiast_litespeed
+    return 0
+  fi
   echo "--- LiteSpeed ---"
   if [ ! -x /usr/local/lsws/bin/lswsctrl ]; then
     log_skip "LiteSpeed nie wykryty"
@@ -996,7 +1073,7 @@ configure_litespeed() {
 # Pokrętła: VERRIS_LSWS_DYN_RPS, _STATIC_RPS, _SOFT, _HARD, _GRACE, _BAN (decyzja D3 02.10, ops/docs/DDOS.md).
 configure_litespeed_throttling() {
   local conf=/usr/local/lsws/conf/httpd_config.xml
-  [ -x /usr/local/lsws/bin/lswsctrl ] && [ -f "$conf" ] || { log_skip "LiteSpeed throttling — brak LSWS"; return 0; }
+  lsws_dostepny && [ -f "$conf" ] || { log_skip "LiteSpeed throttling — brak LSWS albo węzeł na Apache"; return 0; }
   if [ "$DRY_RUN" = "1" ] || [ "$PREFLIGHT_ONLY" = "1" ]; then log_info "dry-run: Per-Client Throttling w LSWS"; return 0; fi
   local zmiana bak="/root/httpd_config.xml.verris-$(date +%Y%m%d%H%M%S)"
   cp -p "$conf" "$bak" 2>/dev/null || true
@@ -1140,7 +1217,7 @@ php_domyslna() {
 # Dopisujemy handler dla każdej zainstalowanej wersji alt-php i restartujemy LSWS (łagodnie).
 configure_litespeed_alt_php() {
   local conf=/usr/local/lsws/conf/httpd_config.xml
-  [ -x /usr/local/lsws/bin/lswsctrl ] && [ -f "$conf" ] || { log_skip "LiteSpeed alt-php — brak LSWS"; return 0; }
+  lsws_dostepny && [ -f "$conf" ] || { log_skip "LiteSpeed alt-php — brak LSWS albo węzeł na Apache (alt-php przez mod_lsapi)"; return 0; }
   if [ "$DRY_RUN" = "1" ] || [ "$PREFLIGHT_ONLY" = "1" ]; then log_info "dry-run: handlery alt-php w LSWS"; return 0; fi
   # Decyzja 14 — handler dla KAŻDEJ zainstalowanej wersji alt-php od minimum (także takiej, której nie zna manifest).
   local wersje="" v f
@@ -1698,7 +1775,8 @@ $rc_blok"
   # potem custombuild rewrite_confs (restartuje serwer WWW). Poprzednia wersja sprawdzała
   # /usr/local/lsws/conf/httpd_config.conf — plik OpenLiteSpeed, którego LSWS Enterprise nie ma,
   # więc blok nigdy się nie wykonywał.
-  if [ -x /usr/local/lsws/bin/lswsctrl ] && [ "$DRY_RUN" != "1" ] && [ "$PREFLIGHT_ONLY" != "1" ]; then
+  # Paczka 137 — na Apache bez LSCache (CacheRoot to dyrektywa LiteSpeed, i tak w <IfModule Litespeed>).
+  if lsws_dostepny && [ "$DRY_RUN" != "1" ] && [ "$PREFLIGHT_ONLY" != "1" ]; then
     local INC="/etc/httpd/conf/extra/httpd-includes.conf"
     local VH="/usr/local/directadmin/data/templates/custom/cust_httpd.CUSTOM.2.pre"
     local zmiana=0
@@ -2080,7 +2158,8 @@ DAVB
       # Python daje 503 („lswsgi_wrapper: … lswsgi: No such file or directory”, t1 01.10). Skrypt producenta:
       # docs.litespeedtech.com/products/lsws/cp/cpanel/cloudlinux/ (enable_ruby_python_selector.sh).
       LSSEL=/usr/local/lsws/admin/misc/enable_ruby_python_selector.sh
-      if [ -x /usr/local/lsws/bin/lswsctrl ] && [ -f "$LSSEL" ]; then
+      # Paczka 137 — na Apache Python idzie przez alt-mod-passenger (wyżej), lswsgi nie jest potrzebny.
+      if lsws_dostepny && [ -f "$LSSEL" ]; then
         bash "$LSSEL" >>/var/log/verris-app-selector.log 2>&1 || log_warn "enable_ruby_python_selector.sh — błąd (log: /var/log/verris-app-selector.log)"
         # Skrypt LSWS ma listę wersji na sztywno (t1 03.10: kończy się na 313 — python314 bez lswsgi, 503).
         # Dla brakujących: ten sam pakiet CloudLinux, który instaluje skrypt (alt-pythonXY-wsgi-lsapi); gdy go nie ma,
@@ -2160,8 +2239,8 @@ configure_php_expose() {
       printf '; Verris: bez wersji PHP w nagłówkach stron klientów\nexpose_php = Off\n' > "$d/90-verris.ini"; zmiana=1
     fi
   done
-  if [ "$zmiana" = "1" ] && [ -x /usr/local/lsws/bin/lswsctrl ]; then
-    /usr/local/lsws/bin/lswsctrl restart >/dev/null 2>&1 || log_warn "LiteSpeed restart po expose_php zwrócił błąd"
+  if [ "$zmiana" = "1" ] && { www_apache || [ -x /usr/local/lsws/bin/lswsctrl ]; }; then
+    przeladuj_www || log_warn "Przeładowanie serwera WWW po expose_php zwróciło błąd"
   fi
   local zle=""
   for d in /opt/alt/php[0-9]*/usr/bin/php /usr/local/php[0-9]*/bin/php; do
@@ -2438,6 +2517,9 @@ ErrorDocument 504 $url/504.html
   if [ "$zm_vh" = "1" ]; then
     (cd "$(dirname "$build")" && "$build" rewrite_confs) >/dev/null 2>&1 \
       || log_warn "Strony błędów: rewrite_confs zwrócił błąd ($build)"
+  elif [ "$zm_inc" = "1" ] && [ "${VERRIS_WEBSERVER:-}" = "apache" ]; then
+    # Paczka 137 — węzeł tymczasowo na Apache: graceful zamiast lswsctrl (lsws wyłączony).
+    apachectl graceful >/dev/null 2>&1 || log_warn "Apache graceful po zmianie stron błędów zwrócił błąd"
   elif [ "$zm_inc" = "1" ] && [ -x "$ctl" ]; then
     "$ctl" restart >/dev/null 2>&1 || log_warn "LiteSpeed restart po zmianie stron błędów zwrócił błąd"
   fi

@@ -79,10 +79,16 @@ export function odczytajUserIni(tresc: string, znaczniki: { begin: string; end: 
  * tylko z LSPHP_ENABLE_USER_INI=on i nie w trybie Daemon (docs.litespeedtech.com → PHP → Advanced);
  * retest D3 29.09: memory_limit 256M w `.user.ini` nie działał, php_value w .htaccess tak (300M).
  * `<IfModule LiteSpeed>` — Apache z PHP-FPM potraktowałby php_value jako błąd 500. Pusty zestaw → null (bez bloku).
+ *
+ * Paczka 137 — węzeł tymczasowo na Apache (beta bez licencji LiteSpeed): PHP przez CloudLinux mod_lsapi, który czyta
+ * php_value/php_flag z .htaccess jak mod_php — ten sam zestaw także w `<IfModule lsapi_module>` (LiteSpeed go pomija,
+ * Apache bez mod_lsapi też, więc żaden z bloków nie daje 500). [do weryfikacji: docs.cloudlinux.com → mod_lsapi PRO,
+ * nazwa modułu `lsapi_module` i obsługa php_value (lsapi_mod_php_behaviour)]. Odczyt ustawień idzie z `.user.ini`,
+ * a blok w .htaccess podmieniają znaczniki — stare pliki z samym blokiem LiteSpeed zastępuje się w całości.
  */
 export function blokHtaccessPhp(values: UstawieniaPhp): string | null {
   const linie = Object.entries(values).map(([k, v]) =>
     k === 'display_errors' ? `php_flag ${k} ${v === 'On' ? 'on' : 'off'}` : `php_value ${k} ${v}`,
   );
-  return linie.length ? ['<IfModule LiteSpeed>', ...linie, '</IfModule>'].join('\n') : null;
+  return linie.length ? ['<IfModule LiteSpeed>', ...linie, '</IfModule>', '<IfModule lsapi_module>', ...linie, '</IfModule>'].join('\n') : null;
 }

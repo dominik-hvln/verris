@@ -15,6 +15,7 @@ import { NodeStackReadinessPanel } from "./node-stack-readiness-panel";
 import { DbUpgradePanel } from "./db-upgrade-panel";
 import { WafPanel } from "./waf-panel";
 import { MaintenanceToggle } from "./maintenance-toggle";
+import { WyciszeniePanel } from "./wyciszenie-panel";
 import { NodeStatusPanel } from "./node-status-panel";
 import { CapacityPolicyPanel } from "./capacity-policy-panel";
 import { WycofajMartwyPanel } from "./wycofaj-martwy-panel";
@@ -34,6 +35,7 @@ import { PocztaWezlaPanel } from "./poczta-wezla-panel";
 import { BlokadyIpWezlaPanel } from "./blokady-ip-wezla-panel";
 import { UslugiWezlaPanel } from "./uslugi-wezla-panel";
 import { StraznikPanel } from "./straznik-panel";
+import { SerwerWwwPanel } from "./serwer-www-panel";
 import { MalwareFlotyTabela, type MalwareFloty } from "@/components/malware-floty";
 import { PrzekroczeniaLimitow, type Przekroczenia } from "@/components/przekroczenia-limitow";
 import { ZgodnoscKontKarta, type ZgodnoscKont } from "./zgodnosc-kont";
@@ -425,6 +427,14 @@ export default async function ServerDetailPage({
               <HostingProfilePanel serverId={server.id} serverStatus={server.status} />
             </WymagaUprawnienia>
           </div>
+          {dziala ? (
+            // Paczka 137 — serwer WWW węzła (Apache tymczasowo, bez licencji LiteSpeed); tylko ADMIN.
+            <div id="serwer-www" className="scroll-mt-4">
+              <WymagaUprawnienia powod={wymaga("serwer-www")}>
+                <SerwerWwwPanel serverId={server.id} />
+              </WymagaUprawnienia>
+            </div>
+          ) : null}
         </>
       ) : null}
 
@@ -454,6 +464,19 @@ export default async function ServerDetailPage({
               />
             </WymagaUprawnienia>
           </div>
+          {dziala ? (
+            // Paczka 137 — wyciszenie węzła (bez alarmów i czerwonego statusu publicznego); tylko ADMIN.
+            <div id="wyciszenie" className="scroll-mt-4">
+              <WymagaUprawnienia powod={wymaga("wyciszenie")}>
+                <WyciszeniePanel
+                  serverId={server.id}
+                  wyciszonyDo={server.wyciszonyDo ?? null}
+                  wyciszeniePowod={server.wyciszeniePowod ?? null}
+                  teraz={teraz}
+                />
+              </WymagaUprawnienia>
+            </div>
+          ) : null}
           {dziala && (
             <div id="pojemnosc" className="scroll-mt-4">
               <WymagaUprawnienia powod={wymaga("nowe-konta")}>

@@ -716,6 +716,7 @@ export class NodeAuditService {
       dbVersion: server.dbVersion,
       lsVersion: server.lsVersion,
       phpVersion: server.phpDefaultVersion,
+      serwerWww: server.serwerWww,
     }, m);
     const rozjazd = pozycje.some((p) => p.zgodne === false);
     const brak = pozycje.every((p) => p.zgodne === null);
@@ -724,11 +725,14 @@ export class NodeAuditService {
       title: 'Zgodność z manifestem floty',
       category: 'STACK',
       status: brak ? 'UNKNOWN' : rozjazd ? 'WARN' : 'OK',
-      summary: brak
-        ? 'Agent nie raportuje jeszcze wersji stosu – zaktualizuj verris-lve (profil hostingu).'
-        : rozjazd
-          ? 'Węzeł różni się od manifestu floty – wyrównaj (aktualizacja falami / node-db-upgrade), zanim różnice urosną.'
-          : 'Wersje zgodne z manifestem floty.',
+      summary:
+        (brak
+          ? 'Agent nie raportuje jeszcze wersji stosu – zaktualizuj verris-lve (profil hostingu).'
+          : rozjazd
+            ? 'Węzeł różni się od manifestu floty – wyrównaj (aktualizacja falami / node-db-upgrade), zanim różnice urosną.'
+            : 'Wersje zgodne z manifestem floty.') +
+        // Paczka 137 — informacja, nie ostrzeżenie: tryb tymczasowy wybrany w karcie węzła.
+        (server.serwerWww === 'apache' ? ' Węzeł tymczasowo na Apache (bez licencji LiteSpeed) – LiteSpeed nie jest sprawdzany.' : ''),
       records: pozycje.map((p) => ({ label: p.co, expected: p.oczekiwane, actual: p.faktyczne ?? 'brak raportu', ok: p.zgodne ?? undefined })),
       docAttestation: [
         { vendor: 'Verris', statement: `Manifest stosu ${m.wersja}: DirectAdmin ${m.daKanal}, MariaDB ${m.mariadb}, PHP ${m.php1}, LiteSpeed ${m.litespeedLinia}.x.`, reference: 'Admin → Flota → Operacje floty' },

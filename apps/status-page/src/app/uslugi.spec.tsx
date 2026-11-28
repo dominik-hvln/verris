@@ -67,4 +67,18 @@ describe('Uslugi', () => {
     expect(k.querySelector('.sv-proc')!.getAttribute('title')).toBe('Dostępność z ostatnich 90 dni, liczona z dni z pomiarami');
     expect(k.querySelector('.sv-legenda')!.textContent).not.toContain('przed uruchomieniem');
   });
+
+  it('paczka 137: część węzłów leży – „częściowa awaria” z komunikatem; wyciszone – „prace serwisowe”', async () => {
+    await renderuj([
+      { ...usluga('strony', 'Strony klientów', '2026-01-01'), state: 'DEGRADED', komunikat: 'Problem dotyczy części stron – pozostałe działają.' },
+      { ...usluga('poczta', 'Poczta', '2026-01-01'), state: 'MAINTENANCE', komunikat: 'Trwają prace serwisowe.' },
+      { ...usluga('bazy', 'Bazy danych', '2026-01-01'), state: 'DEGRADED' },
+    ]);
+    const chipy = [...k.querySelectorAll('.sv-chip')].map((c) => c.textContent);
+    expect(chipy).toEqual(['częściowa awaria', 'prace serwisowe', 'spowolnienie']);
+    expect([...k.querySelectorAll('.sv-komunikat')].map((c) => c.textContent)).toEqual([
+      'Problem dotyczy części stron – pozostałe działają.',
+      'Trwają prace serwisowe.',
+    ]);
+  });
 });

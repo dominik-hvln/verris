@@ -3,7 +3,7 @@ import { WykresyFlotyService } from './wykresy-floty.js';
 import { PrzegladWezlaService } from './przeglad-wezla.service.js';
 import { PrognozaWezlaService } from './prognoza-wezla.js';
 import { AiModule } from '../ai/ai.module.js';
-import { StosWezlaAdminController } from './stos-wezla.admin.controller.js';
+import { SerwerWwwWezlaAdminController, StosWezlaAdminController } from './stos-wezla.admin.controller.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { FalaTygodniowaScheduler } from './fala-tygodniowa.scheduler.js';
 import { SierotyScheduler } from './sieroty.scheduler.js';
@@ -49,6 +49,7 @@ import { StraznikWezlaAdminController, StraznikWezlaService } from './straznik-w
     BlokadyIpWezlaAdminController,
     UslugiWezlaAdminController,
     StosWezlaAdminController,
+    SerwerWwwWezlaAdminController,
     OnboardAdminController,
     ServersAdminController,
     NodeTasksAgentController,

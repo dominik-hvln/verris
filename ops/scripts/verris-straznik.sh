@@ -21,6 +21,14 @@
 #   rsyslog   — rsyslog działa, a /var/log/messages milczy ≥ 15 min i wpis kontrolny (logger) nie dociera:
 #               restart rsyslog (t1 13.10: /var/log/secure puste od 16:25 — logowania SSH poza plikiem)
 #
+# Paczka 137 — serwer WWW wg VERRIS_WEBSERVER z /etc/verris-stack.env (manifest floty, nadpisanie per węzeł w panelu):
+#   litespeed — jak dotąd (lswsctrl, logi LiteSpeed, jednostka lsws w pętli usług);
+#   apache    — tryb TYMCZASOWY bez licencji LiteSpeed: działanie = jednostka httpd aktywna, naprawa = restart httpd,
+#               pętla usług pilnuje httpd, a lsws NIE jest podnoszony (licencja wygasła — start i tak się nie uda, a
+#               każda próba to alarm). Objawy LVE z logu LiteSpeed i seria 503 z error.log LiteSpeed są pominięte
+#               (format logów mod_lsapi/Apache nieopisany tu dokumentacją [do weryfikacji: docs.cloudlinux.com mod_lsapi]);
+#               błędy LVE w jądrze i strony kontrolne (--sprawdz) działają bez zmian.
+#
 # Dokumentacja komend:
 #   LiteSpeed lswsctrl: https://docs.litespeedtech.com/lsws/cp/directadmin/ (restart serwera)
 #   CageFS: https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/#cagefs  (cagefsctl --force-update,
@@ -41,6 +49,8 @@ STAN="${VERRIS_STRAZNIK_STAN:-/var/lib/verris-straznik}"
 LOGDIR="${VERRIS_STRAZNIK_LOGDIR:-/var/log/verris-straznik}"
 LOG="${VERRIS_STRAZNIK_LOG:-/var/log/verris-straznik.log}"
 LSWS="${VERRIS_LSWS_DIR:-/usr/local/lsws}"
+# Log błędów Apache na DirectAdmin [do weryfikacji: docs.directadmin.com — ścieżki logów Apache]; tylko do diagnozy.
+HTTPD_ERROR_LOG="${VERRIS_HTTPD_ERROR_LOG:-/var/log/httpd/error_log}"
 DA_USERS="${VERRIS_DA_USERS:-/usr/local/directadmin/data/users}"
 PROG_503="${VERRIS_STRAZNIK_PROG_503:-5}"         # tyle 503 jednej strony w jednym przebiegu = objaw
 PROG_LVE="${VERRIS_STRAZNIK_PROG_LVE:-2}"         # tyle błędów wejścia do LVE w jednym przebiegu = objaw
@@ -60,6 +70,15 @@ if [ -r "$CONFIG_FILE" ]; then
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
 fi
+# Paczka 137 — manifest stosu (agent zadań odświeża go co minutę): VERRIS_WEBSERVER = litespeed | apache.
+STACK_ENV="${VERRIS_STACK_ENV:-/etc/verris-stack.env}"
+if [ -r "$STACK_ENV" ]; then
+  # shellcheck disable=SC1090
+  source "$STACK_ENV"
+fi
+# Bez manifestu (albo inna wartość) = LiteSpeed, jak przed paczką.
+WWW=litespeed
+[ "${VERRIS_WEBSERVER:-}" = "apache" ] && WWW=apache
 
 if [ "$TRYB" = "petla" ]; then
   exec 9>"$STAN/.lock"
@@ -141,15 +160,29 @@ strony_kontrolne() { # [konto do pominięcia]
 }
 
 lsws_dziala() { "$LSWS/bin/lswsctrl" status 2>/dev/null | grep -q "is running"; }
+# Paczka 137 — serwer WWW działa: LiteSpeed (lswsctrl status) albo Apache (jednostka httpd aktywna).
+www_dziala() {
+  if [ "$WWW" = "apache" ]; then [ "$(systemctl is-active httpd 2>/dev/null)" = "active" ]; else lsws_dziala; fi
+}
+www_nazwa() { if [ "$WWW" = "apache" ]; then echo "Apache"; else echo "LiteSpeed"; fi; }
+# Restart serwera WWW w drabinie napraw (Apache: systemctl restart httpd — procesy lsapi PHP startują od nowa).
+www_restart() {
+  if [ "$WWW" = "apache" ]; then systemctl restart httpd >/dev/null 2>&1; else "$LSWS/bin/lswsctrl" restart >/dev/null 2>&1; fi
+}
 
 # --- diagnoza (zanim cokolwiek zmienimy — INCIDENT_RESPONSE: najpierw zabezpiecz ślady) ----------------
 zbierz_diagnoze() {
   echo "== czas: $(date -Is)  węzeł: $(hostname)  uptime: $(uptime -p 2>/dev/null)"
   echo "== obciążenie / pamięć / dysk"; uptime; free -m; df -h / /home 2>/dev/null
   echo "== usługi w stanie failed"; systemctl --failed --no-legend 2>/dev/null | head -20
-  echo "== LiteSpeed"; "$LSWS/bin/lswsctrl" status 2>&1 | head -3
-  echo "== LiteSpeed stderr (ostatnie 40)"; tail -40 "$LSWS/logs/stderr.log" 2>/dev/null
-  echo "== LiteSpeed error.log: 503/508/LVE (ostatnie 40)"; tail -2000 "$LSWS/logs/error.log" 2>/dev/null | grep -E "oops! 50[38]|LVE|lsphp|extapp" | tail -40
+  if [ "$WWW" = "apache" ]; then
+    echo "== Apache (tymczasowo bez licencji LiteSpeed)"; systemctl status httpd --no-pager -n 0 2>&1 | head -5
+    echo "== Apache error_log: lsapi/LVE/503 (ostatnie 40)"; tail -2000 "$HTTPD_ERROR_LOG" 2>/dev/null | grep -iE "lsapi|lve|50[38]|AH0" | tail -40
+  else
+    echo "== LiteSpeed"; "$LSWS/bin/lswsctrl" status 2>&1 | head -3
+    echo "== LiteSpeed stderr (ostatnie 40)"; tail -40 "$LSWS/logs/stderr.log" 2>/dev/null
+    echo "== LiteSpeed error.log: 503/508/LVE (ostatnie 40)"; tail -2000 "$LSWS/logs/error.log" 2>/dev/null | grep -E "oops! 50[38]|LVE|lsphp|extapp" | tail -40
+  fi
   echo "== jądro: LVE / OOM (ostatnie 40)"; dmesg -T 2>/dev/null | grep -iE "lve|oom|cagefs|segfault" | tail -40
   echo "== /proc/lve/list (początek)"; head -15 /proc/lve/list 2>&1
   echo "== lvectl list (początek)"; lvectl list 2>&1 | head -15
@@ -210,7 +243,7 @@ krok() { echo "$(date -Is)|$2|$3" >> "$1/kroki.txt"; log "zdarzenie $(basename "
 po_kroku_dziala() {
   local kat="$1" d k zle=0
   sleep "$CZEKAJ_S"
-  lsws_dziala || { krok "$kat" "sprawdzenie" "LiteSpeed nie działa"; return 1; }
+  www_dziala || { krok "$kat" "sprawdzenie" "$(www_nazwa) nie działa"; return 1; }
   while read -r d; do
     [ -n "$d" ] || continue
     k=$(kod_strony "$d")
@@ -256,7 +289,7 @@ napraw_strony() {
   krok "$kat" "diagnoza" "zapisana ($(wc -c < "$kat/diagnoza.txt") B)"
   raportuj "$id" "$rodzaj" "naprawa" "$kat"
 
-  "$LSWS/bin/lswsctrl" restart >/dev/null 2>&1; krok "$kat" "1. restart LiteSpeed" "wykonany"
+  www_restart; krok "$kat" "1. restart $(www_nazwa)" "wykonany"
   if po_kroku_dziala "$kat"; then raportuj "$id" "$rodzaj" "naprawiono" "$kat"; return 0; fi
   # Noc 15.10 — awaria jednej strony przy działających stronach innych kont to sprawa tej strony (limit konta, błąd
   # aplikacji), a klient może ją wywołać sam. Bez odświeżania CageFS i bez restartu węzła dla wszystkich kont.
@@ -267,8 +300,8 @@ napraw_strony() {
   fi
 
   { cagefsctl --force-update 2>&1 | tail -3; cagefsctl --remount-all 2>&1 | tail -2; } > "$kat/cagefs.txt"
-  "$LSWS/bin/lswsctrl" restart >/dev/null 2>&1
-  krok "$kat" "2. odświeżenie CageFS + restart LiteSpeed" "$(tr '\n' ' ' < "$kat/cagefs.txt" | head -c 300)"
+  www_restart
+  krok "$kat" "2. odświeżenie CageFS + restart $(www_nazwa)" "$(tr '\n' ' ' < "$kat/cagefs.txt" | head -c 300)"
   if po_kroku_dziala "$kat"; then raportuj "$id" "$rodzaj" "naprawiono" "$kat"; return 0; fi
 
   # 3. Restart węzła — tylko stan jądra (LVE), za zgodą panelu, raz na dobę, nie tuż po starcie.
@@ -310,7 +343,7 @@ fi
 # =====================================================================================================
 if [ "$TRYB" = "--sprawdz" ]; then
   bledy=()
-  lsws_dziala || bledy+=("LiteSpeed nie działa")
+  www_dziala || bledy+=("$(www_nazwa) nie działa")
   if [ -r /proc/lve/list ] || command -v lvectl >/dev/null 2>&1; then
     lvectl list >/dev/null 2>&1 || bledy+=("lvectl list zwraca błąd")
   fi
@@ -337,15 +370,17 @@ fi
 # =====================================================================================================
 [ "$TRYB" = "petla" ] || { echo "Użycie: $0 [--sprawdz]" >&2; exit 2; }
 
-# 1) LVE: błędy wejścia procesów kont (stderr LiteSpeed) + stan jądra.
-STDERR_NOWE=$(nowe_linie "$LSWS/logs/stderr.log" stderr)
+# 1) LVE: błędy wejścia procesów kont (stderr LiteSpeed) + stan jądra. Na Apache bez logu LiteSpeed (tylko jądro).
+STDERR_NOWE=""
+[ "$WWW" = "litespeed" ] && STDERR_NOWE=$(nowe_linie "$LSWS/logs/stderr.log" stderr)
 # Noc 15.10 — tylko linie lscgid (t1 12.10: „lscgid (1156518): enter LVE (1003) : result: -22”), nie dowolny tekst.
 LVE_UIDS=$(printf '%s\n' "$STDERR_NOWE" | grep -oE 'lscgid \([0-9]+\): enter LVE \(([0-9]+)\) : result: -[0-9]+' | grep -oE 'LVE \(([0-9]+)\)' | grep -oE '[0-9]+' | sort | uniq -c | sort -rn)
 LVE_ILE=$(printf '%s\n' "$STDERR_NOWE" | grep -cE 'lscgid \([0-9]+\): enter LVE \([0-9]+\) : result: -' || true)
 JADRO=$(nowe_bledy_jadra_lve)
 
 # 2) 503 per strona (error.log LiteSpeed: [ip:port#APVH_domena:443] oops! 503).
-ERR_NOWE=$(nowe_linie "$LSWS/logs/error.log" errorlog)
+ERR_NOWE=""
+[ "$WWW" = "litespeed" ] && ERR_NOWE=$(nowe_linie "$LSWS/logs/error.log" errorlog)
 STRONY_503=$(printf '%s\n' "$ERR_NOWE" | grep -E 'oops! 503' | grep -oE 'APVH_[^:]+' | sed 's/^APVH_//; s/^www\.//' | sort | uniq -c | awk -v p="$PROG_503" '$1 >= p {print $2}')
 
 if [ "${LVE_ILE:-0}" -ge "$PROG_LVE" ] || [ "${JADRO:-0}" -gt 0 ]; then
@@ -387,7 +422,14 @@ elif [ -n "$STRONY_503" ]; then
 fi
 
 # 3) Usługi: włączona, a nie działa → start (tylko gdy nie działa).
-for jednostka in lsws litespeed mariadb mysqld exim dovecot directadmin named pure-ftpd proftpd; do
+# Paczka 137 — na Apache pilnujemy httpd, a lsws/litespeed NIE są podnoszone (bez licencji start się nie uda; każda próba
+# to zdarzenie i alarm co 30 min). Na LiteSpeed lista bez zmian.
+if [ "$WWW" = "apache" ]; then
+  USLUGI_WWW="httpd"
+else
+  USLUGI_WWW="lsws litespeed"
+fi
+for jednostka in $USLUGI_WWW mariadb mysqld exim dovecot directadmin named pure-ftpd proftpd; do
   systemctl list-unit-files "$jednostka.service" --no-legend 2>/dev/null | grep -q "$jednostka.service" || continue
   [ "$(systemctl is-enabled "$jednostka" 2>/dev/null)" = "enabled" ] || continue
   stan=$(systemctl is-active "$jednostka" 2>/dev/null)

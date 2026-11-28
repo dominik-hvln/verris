@@ -10,7 +10,7 @@ import { wynikAktualizacji } from './przeglad-wezla.service.js';
  * poprawki z repozytoriów (dnf --security / --cve), opcjonalnie CustomBuild, restartuje LiteSpeed i odświeża raport —
  * bez pełnej aktualizacji stosu (yum -y update, da update). Skrypt wykonywany naprawdę na atrapach poleceń.
  */
-function uruchom(env: Record<string, string>, opcje: { dnfKod?: number } = {}) {
+function uruchom(env: Record<string, string>, opcje: { dnfKod?: number; stos?: string } = {}) {
   const T = mkdtempSync(join(tmpdir(), 'verris-upd-bezp-'));
   try {
     const bin = join(T, 'bin');
@@ -20,7 +20,9 @@ function uruchom(env: Record<string, string>, opcje: { dnfKod?: number } = {}) {
     mkdirSync(bin);
     mkdirSync(cb);
     const zapis = (nazwa: string, kod = 0) => `#!/usr/bin/env bash\necho "${nazwa} $*" >> "${join(T, 'wywolania')}"\nexit ${kod}\n`;
-    for (const n of ['yum', 'da', 'rpm', 'sleep', 'verris-fetch']) {
+    // Paczka 137 — manifest węzła (/etc/verris-stack.env); bez `stos` plik pusty = LiteSpeed.
+    writeFileSync(join(T, 'verris-stack.env'), opcje.stos ?? '');
+    for (const n of ['yum', 'da', 'rpm', 'sleep', 'verris-fetch', 'apachectl', 'systemctl']) {
       writeFileSync(join(bin, n), zapis(n));
       chmodSync(join(bin, n), 0o755);
     }
@@ -37,6 +39,7 @@ function uruchom(env: Record<string, string>, opcje: { dnfKod?: number } = {}) {
         .replace('CB=/usr/local/directadmin/custombuild', `CB=${cb}`)
         .replace(/bash \/usr\/local\/bin\/verris-agent-install\.sh/, 'true')
         .replaceAll('/usr/local/lsws/bin/lswsctrl', lsws)
+        .replaceAll('/etc/verris-stack.env', join(T, 'verris-stack.env'))
         .replaceAll('/var/run/verris-aktualizacje.wymus', wymus)
         .replaceAll('/usr/local/bin/verris-straznik.sh', join(T, 'brak-straznika')),
     );
@@ -65,6 +68,18 @@ describe('aktualizacja węzła — tryb poprawek bezpieczeństwa', () => {
     expect(r.wywolania).toContain('lswsctrl restart');
     expect(r.wywolania.some((w) => w.startsWith('yum') || w.startsWith('da ') || w.startsWith('build'))).toBe(false);
     expect(r.wymuszono).toBe(true);
+  });
+
+  it('węzeł tymczasowo na Apache (paczka 137): apachectl graceful zamiast lswsctrl restart', () => {
+    const r = uruchom({ UPD_TRYB: 'bezpieczenstwo' }, { stos: "VERRIS_WEBSERVER='apache'\n" });
+    expect(r.kod).toBe(0);
+    expect(wynikAktualizacji(r.out)).toBe('ok');
+    expect(r.wywolania).toContain('apachectl graceful');
+    expect(r.wywolania.some((w) => w.startsWith('lswsctrl'))).toBe(false);
+    // LiteSpeed z manifestu: bez zmian.
+    const ls = uruchom({ UPD_TRYB: 'bezpieczenstwo' }, { stos: "VERRIS_WEBSERVER='litespeed'\n" });
+    expect(ls.wywolania).toContain('lswsctrl restart');
+    expect(ls.wywolania.some((w) => w.startsWith('apachectl'))).toBe(false);
   });
 
   it('z CVE: dnf --cve dla każdego numeru; z custombuild: update + update_versions', () => {

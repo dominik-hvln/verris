@@ -116,6 +116,17 @@ export const AKCJE_WEZLA: AkcjaWezla[] = [
     pomocId: "profil",
   },
   {
+    // Paczka 137 — API: PATCH admin/servers/:id/serwer-www (tylko ADMIN).
+    id: "serwer-www",
+    slowa: "serwer www apache litespeed licencja httpd lsws",
+    grupa: "Aktualizacje",
+    nazwa: "Serwer WWW (Apache tymczasowo)",
+    opis: "Apache zamiast LiteSpeed na czas bety bez licencji – i powrót na LiteSpeed.",
+    perm: "ADMIN",
+    kiedy: dziala,
+    href: (w) => karta(w, "?sekcja=aktualizacje#serwer-www"),
+  },
+  {
     id: "audyt",
     slowa: "audyt zgodność napraw",
     grupa: "Audyt i naprawa",
@@ -169,6 +180,17 @@ export const AKCJE_WEZLA: AkcjaWezla[] = [
     kiedy: dziala,
     href: (w) => karta(w, "?sekcja=konfiguracja#serwis"),
     pomocId: "serwis",
+  },
+  {
+    // Paczka 137 — API: PUT admin/status/servers/:id/wyciszenie (tylko ADMIN).
+    id: "wyciszenie",
+    slowa: "wycisz wyciszenie alarmy ntfy status węzeł testowy mute",
+    grupa: "Dostępność",
+    nazwa: "Wyciszenie węzła",
+    opis: "Bez alarmów e-mail/ntfy i czerwonego statusu publicznego do wybranej daty; SLA klientów liczy się dalej.",
+    perm: "ADMIN",
+    kiedy: dziala,
+    href: (w) => karta(w, "?sekcja=konfiguracja#wyciszenie"),
   },
   {
     id: "offline",

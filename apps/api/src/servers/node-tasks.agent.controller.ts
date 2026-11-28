@@ -158,11 +158,14 @@ export class NodeTasksAgentController {
     return { publicKey, authorizedKeysLine: linijkaAuthorizedKeys(publicKey) };
   }
 
-  /** PB-30 — manifest stosu floty; agent zadań zapisuje go co minutę do /etc/verris-stack.env. */
+  /**
+   * PB-30 — manifest stosu floty; agent zadań zapisuje go co minutę do /etc/verris-stack.env.
+   * Paczka 137 — per węzeł: VERRIS_WEBSERVER z karty węzła (Server.serwerWww) ma pierwszeństwo przed manifestem.
+   */
   @Get('stack-env')
   @Header('Content-Type', 'text/plain; charset=utf-8')
-  async stackEnv() {
-    return stosJakoEnv(await this.stos.pobierz());
+  async stackEnv(@Req() req: Request & { serverId?: string }) {
+    return stosJakoEnv(await this.stos.pobierzDlaWezla(req.serverId));
   }
 
   /** PB-29 — wynik node-live-readiness.sh; dopiero zielony raport wpuszcza węzeł do przydziału kont. */

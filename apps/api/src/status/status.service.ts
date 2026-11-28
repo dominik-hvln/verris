@@ -19,16 +19,20 @@ import {
   lacz,
   paskiDni,
   procentDostepnosci,
-  scalPoKluczu,
   seriaGodzin,
+  scalPoJednostkach,
   sredniCzas,
+  stanUslugiWezlow,
   uslugaSondy,
   zbijDuplikaty,
+  type StanUslugi,
+  type StanWezla,
   type DzienDto,
   type GodzinaDto,
   type WierszKubelka,
   type ZdarzenieDto,
 } from './status-historia.js';
+import { incydentWyciszony, wezelWyciszony } from './wyciszenie.js';
 
 const CACHE_TTL_MS = 30 * 1000;
 /** Długość paska dni na stronie (telefon pokazuje ostatnie 30 z tych 90). */
@@ -46,7 +50,10 @@ export function tytulIncydentuDlaKlienta(i: { title: string; severity: string; d
 export interface PublicServiceDto {
   key: string;
   name: string;
-  state: 'OK' | 'DEGRADED' | 'DOWN';
+  /** MAINTENANCE — wszystkie węzły usługi wyciszone przez operatora (prace serwisowe, nie awaria). */
+  state: StanUslugi;
+  /** Paczka 137 — np. „Problem dotyczy części stron – pozostałe działają.”; null = bez dopisku. */
+  komunikat: string | null;
   /** Dostępność z 90 dni w %, obcięta do 2 miejsc; null = brak jakichkolwiek próbek. */
   uptime90Pct: number | null;
   avgLatencyMs: number | null;
@@ -231,8 +238,12 @@ export class StatusService {
           isPublic: true,
           OR: [{ serverId: null }, { server: { status: { in: [ServerStatus.ACTIVE, ServerStatus.MAINTENANCE] } } }],
         },
+        include: { server: { select: { wyciszonyDo: true } } },
       })
     ).filter((p) => uslugaSondy(p));
+    const wyciszonaSonda = new Set(probes.filter((p) => wezelWyciszony(p.server, teraz)).map((p) => p.id));
+    // Jednostka wagi historii: węzeł (sondy węzła) albo cała grupa sond platformy — scalPoJednostkach.
+    const jednostka = new Map(probes.map((p) => [p.id, p.serverId ?? 'platforma']));
     const probeIds = probes.map((p) => p.id);
     const kluczUslugi = new Map(probes.map((p) => [p.id, uslugaSondy(p)!.key]));
 
@@ -246,7 +257,8 @@ export class StatusService {
                    SUM("successCount")::int AS success,
                    SUM("avgLatencyMs" * "totalCount")::float8 AS "latencyWeighted"
             FROM "ProbeSample"
-            WHERE "probeId" = ANY(${probeIds}) AND "bucketStart" >= ${new Date(teraz.getTime() - (HISTORIA_DNI + 2) * 86_400_000)}
+            WHERE "probeId" = ANY(${probeIds}) AND NOT "wyciszona"
+              AND "bucketStart" >= ${new Date(teraz.getTime() - (HISTORIA_DNI + 2) * 86_400_000)}
             GROUP BY 1, 2`,
           this.prisma.$queryRaw<Array<WierszProbki>>`
             SELECT "probeId",
@@ -255,15 +267,18 @@ export class StatusService {
                    SUM("successCount")::int AS success,
                    SUM("avgLatencyMs" * "totalCount")::float8 AS "latencyWeighted"
             FROM "ProbeSample"
-            WHERE "probeId" = ANY(${probeIds}) AND "bucketStart" >= ${new Date(teraz.getTime() - 25 * 3_600_000)}
+            WHERE "probeId" = ANY(${probeIds}) AND NOT "wyciszona" AND "bucketStart" >= ${new Date(teraz.getTime() - 25 * 3_600_000)}
             GROUP BY 1, 2`,
         ])
       : [[], []];
 
     const dni = dniWstecz(dzienWarszawski(teraz), HISTORIA_DNI);
     const godziny = godzinyWstecz(teraz, 24);
-    const poUsludze = (wiersze: WierszProbki[], klucz?: string): WierszKubelka[] =>
-      wiersze.filter((w) => !klucz || kluczUslugi.get(w.probeId) === klucz);
+    // Wiersz z jednostką wagi: w usłudze — węzeł; w dostępności całości — usługa × węzeł.
+    const poUsludze = (wiersze: WierszProbki[], klucz?: string) =>
+      wiersze
+        .filter((w) => !klucz || kluczUslugi.get(w.probeId) === klucz)
+        .map((w) => ({ ...w, jednostka: `${klucz ? '' : `${kluczUslugi.get(w.probeId)}:`}${jednostka.get(w.probeId) ?? w.probeId}` }));
 
     const openIncidents = probeIds.length
       ? await this.prisma.probeIncident.findMany({
@@ -272,6 +287,10 @@ export class StatusService {
         })
       : [];
     const openByProbe = new Map(openIncidents.map((i) => [i.probeId, i]));
+    // Paczka 137 — trwający incydent węzła wyciszonego teraz i zamknięty incydent z czasu wyciszenia nie trafiają na
+    // publiczną listę. Trwający incydent po końcu wyciszenia znowu jest publiczny (węzeł dalej nie działa).
+    const publiczny = (i: ProbeIncident) =>
+      i.status === IncidentStatus.OPEN ? !wyciszonaSonda.has(i.probeId) : !incydentWyciszony(i.detectionMeta);
 
     // Okna prac, które faktycznie trwały w ostatnich 90 dniach — dzień bez awarii dostaje na pasku stan „planowane prace”.
     const oknaPrac = await this.prisma.maintenanceWindow.findMany({
@@ -285,8 +304,8 @@ export class StatusService {
     const services: PublicServiceDto[] = [...USLUGI_PLATFORMY, ...USLUGI_PUBLICZNE].flatMap((u) => {
       const sondy = probes.filter((p) => kluczUslugi.get(p.id) === u.key);
       if (!sondy.length) return []; // pokazujemy tylko to, co realnie monitorujemy
-      const dziennie = scalPoKluczu(poUsludze(dzienne, u.key));
-      const godzinowo = scalPoKluczu(poUsludze(godzinowe, u.key));
+      const dziennie = scalPoJednostkach(poUsludze(dzienne, u.key));
+      const godzinowo = scalPoJednostkach(poUsludze(godzinowe, u.key));
       // Okno globalne dotyczy każdej usługi, okno węzła — usług z sondami na tym węźle.
       const wezly = new Set(sondy.map((p) => p.serverId));
       const prace = dniPrac(
@@ -299,11 +318,15 @@ export class StatusService {
         dni,
       );
       const pasek = paskiDni(dni, dziennie, prace);
+      const stan = USLUGI_PUBLICZNE.some((x) => x.key === u.key)
+        ? stanUslugiWezlow(u.key, stanyWezlow(sondy, (p) => stanSondy(p, openByProbe.get(p.id)), wyciszonaSonda))
+        : { state: aggregateState(sondy.map((p) => ({ state: stanSondy(p, openByProbe.get(p.id)) }))), komunikat: null };
       return [
         {
           key: u.key,
           name: u.name,
-          state: aggregateState(sondy.map((p) => ({ state: stanSondy(p, openByProbe.get(p.id)) }))),
+          state: stan.state,
+          komunikat: stan.komunikat,
           uptime90Pct: procentDostepnosci(dni.map((d) => dziennie.get(d))),
           avgLatencyMs: sredniCzas(lacz(godziny.map((g) => godzinowo.get(g)))),
           days: pasek,
@@ -312,15 +335,15 @@ export class StatusService {
       ];
     });
 
-    const wszystkieDni = scalPoKluczu(dzienne);
-    const wszystkieGodziny = scalPoKluczu(godzinowe);
+    const wszystkieDni = scalPoJednostkach(poUsludze(dzienne));
+    const wszystkieGodziny = scalPoJednostkach(poUsludze(godzinowe));
     const okno = (n: number) => procentDostepnosci(dni.slice(-n).map((d) => wszystkieDni.get(d)));
 
     const recent = probeIds.length
       ? await this.prisma.probeIncident.findMany({
           where: { probeId: { in: probeIds } },
           orderBy: { startedAt: 'desc' },
-          take: 10,
+          take: 30,
           include: { probe: true },
         })
       : [];
@@ -345,8 +368,8 @@ export class StatusService {
         d90: okno(HISTORIA_DNI),
       },
       services,
-      activeIncidents: zbijDuplikaty(openIncidents.map(toPublicIncidentDto)),
-      recentIncidents: zbijDuplikaty(recent.map(toPublicIncidentDto)),
+      activeIncidents: zbijDuplikaty(openIncidents.filter(publiczny).map(toPublicIncidentDto)),
+      recentIncidents: zbijDuplikaty(recent.filter(publiczny).slice(0, 10).map(toPublicIncidentDto)),
       // Okno przypięte do węzła nie zdradza jego nazwy — klient widzi tytuł i termin.
       maintenance: maintenance.map((w) => ({
         id: w.id,
@@ -369,6 +392,20 @@ function stanSondy(probe: ServiceProbe, open: ProbeIncident | undefined): 'OK' |
   return probe.consecutiveFailures > 0 ? 'DEGRADED' : 'OK';
 }
 
+/** Stan usługi per węzeł: najgorsza sonda węzła; wyciszony węzeł = MAINTENANCE. */
+function stanyWezlow(
+  sondy: ServiceProbe[],
+  stan: (p: ServiceProbe) => 'OK' | 'DEGRADED' | 'DOWN',
+  wyciszona: Set<string>,
+): StanWezla[] {
+  const poWezle = new Map<string, ServiceProbe[]>();
+  for (const p of sondy) poWezle.set(p.serverId ?? p.id, [...(poWezle.get(p.serverId ?? p.id) ?? []), p]);
+  return [...poWezle.values()].map((lista) =>
+    lista.every((p) => wyciszona.has(p.id)) ? 'MAINTENANCE' : aggregateState(lista.map((p) => ({ state: stan(p) }))),
+  );
+}
+
+/** MAINTENANCE (prace serwisowe) nie psuje stanu całości. */
 function aggregateState(probes: { state: string }[]): 'OK' | 'DEGRADED' | 'DOWN' {
   if (probes.some((p) => p.state === 'DOWN')) return 'DOWN';
   if (probes.some((p) => p.state === 'DEGRADED')) return 'DEGRADED';

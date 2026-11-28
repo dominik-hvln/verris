@@ -152,6 +152,7 @@ export const ZDARZENIA: Record<string, string> = {
   FLEET_UPDATE_FINISHED: 'Fala aktualizacji floty zakończona',
   FLEET_UPDATE_STOPPED: 'Fala aktualizacji zatrzymana',
   STACK_MANIFEST_UPDATED: 'Zmieniono manifest stosu floty',
+  ADMIN_NODE_WEBSERVER_OVERRIDE_SET: 'Zmieniono serwer WWW węzła',
   SUBSCRIPTION_ACTIVATED: 'Usługa uruchomiona',
   SUBSCRIPTION_SUSPENDED: 'Usługa zawieszona',
   SUBSCRIPTION_UNSUSPENDED: 'Usługa wznowiona',

@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { ProbeRunResult } from './probe-runner.service.js';
 import { StatusWebhookService } from './status-webhook.service.js';
+import { incydentWyciszony, wezelWyciszony } from './wyciszenie.js';
 
 const FAIL_THRESHOLD = 2;
 const BUCKET_DURATION_S = 60;
@@ -43,7 +44,10 @@ export class ProbeIngestService {
     result: ProbeRunResult,
     when: Date = new Date(),
   ): Promise<void> {
-    const probe = await this.prisma.serviceProbe.findUnique({ where: { id: probeId } });
+    const probe = await this.prisma.serviceProbe.findUnique({
+      where: { id: probeId },
+      include: { server: { select: { wyciszonyDo: true } } },
+    });
     if (!probe) {
       this.logger.warn(`ingestSample: probe=${probeId} not found`);
       return;
@@ -51,6 +55,8 @@ export class ProbeIngestService {
     if (!probe.isEnabled) return;
 
     const bucketStart = floorToBucket(when, BUCKET_DURATION_S);
+    // Paczka 137 — węzeł wyciszony przez operatora: próbka zostaje (dane wewnętrzne), ale poza publiczną historią.
+    const wyciszony = wezelWyciszony(probe.server, when);
 
     // Upsert the bucketed sample. Using "increment" makes this idempotent and
     // correct under concurrent writes from server-side + node-side prober.
@@ -71,6 +77,7 @@ export class ProbeIngestService {
         avgLatencyMs: result.latencyMs,
         maxLatencyMs: result.latencyMs,
         errorCode: result.ok ? null : result.errorCode ?? null,
+        wyciszona: wyciszony,
       },
       update: {
         totalCount: { increment: 1 },
@@ -80,16 +87,18 @@ export class ProbeIngestService {
         // small buckets — good enough for status page sparklines.
         maxLatencyMs: { set: result.latencyMs },
         errorCode: result.ok ? null : result.errorCode ?? undefined,
+        ...(wyciszony ? { wyciszona: true } : {}),
       },
     });
 
-    await this.advanceState(probe, result, when);
+    await this.advanceState(probe, result, when, wyciszony);
   }
 
   private async advanceState(
     probe: ServiceProbe,
     result: ProbeRunResult,
     when: Date,
+    wyciszony = false,
   ): Promise<void> {
     if (result.ok) {
       const updates: Prisma.ServiceProbeUpdateInput = {
@@ -124,7 +133,8 @@ export class ProbeIngestService {
               : null,
           },
         });
-        await this.webhooks.enqueue(StatusWebhookEvent.INCIDENT_RESOLVED, {
+        // Incydent otwarty w czasie wyciszenia nie poszedł webhookiem — jego zamknięcie też nie.
+        if (!incydentWyciszony(open.detectionMeta)) await this.webhooks.enqueue(StatusWebhookEvent.INCIDENT_RESOLVED, {
           incidentId: updated.id,
           probeId: probe.id,
           serverId: probe.serverId,
@@ -156,6 +166,8 @@ export class ProbeIngestService {
     });
     if (existingOpen) return;
 
+    // Paczka 137 — wyciszony węzeł też otwiera incydent: SLA klientów tego węzła liczy się uczciwie (§15), tylko bez
+    // webhooków, czerwonego statusu publicznego i alertu Grafany (status.service.ts, metrics.service.ts).
     const incident = await this.prisma.probeIncident.create({
       data: {
         probeId: probe.id,
@@ -167,6 +179,7 @@ export class ProbeIngestService {
           firstSeenAt: when.toISOString(),
           errorCode: result.errorCode ?? null,
           latencyMs: result.latencyMs,
+          ...(wyciszony ? { wyciszony: true } : {}),
         },
       },
     });
@@ -184,9 +197,10 @@ export class ProbeIngestService {
         kind: probe.kind,
         target: probe.target,
         consecutiveFailures: next.consecutiveFailures,
+        ...(wyciszony ? { wyciszony: true } : {}),
       },
     });
-    await this.webhooks.enqueue(StatusWebhookEvent.INCIDENT_CREATED, {
+    if (!wyciszony) await this.webhooks.enqueue(StatusWebhookEvent.INCIDENT_CREATED, {
       incidentId: incident.id,
       probeId: probe.id,
       serverId: probe.serverId,

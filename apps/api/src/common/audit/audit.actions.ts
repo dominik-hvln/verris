@@ -163,12 +163,17 @@ export const VatNabywcyActions = {
  */
 export const AdminNodeActions = {
   NODE_MAINTENANCE_MODE_TOGGLED: 'ADMIN_NODE_MAINTENANCE_MODE_TOGGLED',
+  // Paczka 137 — wyciszenie węzła (bez alarmów i czerwonego statusu publicznego; SLA bez zmian).
+  NODE_MUTED: 'ADMIN_NODE_MUTED',
+  NODE_UNMUTED: 'ADMIN_NODE_UNMUTED',
   MAINTENANCE_WINDOW_CREATED: 'ADMIN_MAINTENANCE_WINDOW_CREATED',
   MAINTENANCE_WINDOW_UPDATED: 'ADMIN_MAINTENANCE_WINDOW_UPDATED',
   STATUS_WEBHOOK_ENDPOINT_CREATED: 'ADMIN_STATUS_WEBHOOK_ENDPOINT_CREATED',
   STATUS_WEBHOOK_ENDPOINT_UPDATED: 'ADMIN_STATUS_WEBHOOK_ENDPOINT_UPDATED',
   // Wiadomość systemowa węzła dla konta (WiadomosciWezlaScheduler) — tylko operator, bez userId.
   NODE_SYSTEM_MESSAGE: 'NODE_SYSTEM_MESSAGE',
+  // Paczka 137 — serwer WWW węzła (z manifestu / Apache tymczasowo / LiteSpeed) z karty węzła.
+  NODE_WEBSERVER_OVERRIDE_SET: 'ADMIN_NODE_WEBSERVER_OVERRIDE_SET',
 } as const;
 
 export const ProvisioningActions = {

@@ -192,6 +192,7 @@ const POLA = {
   dbVersion: true,
   lsVersion: true,
   phpDefaultVersion: true,
+  serwerWww: true,
   lastOffsiteBackupAt: true,
   lastOffsiteBackupOk: true,
   _count: { select: { accounts: { where: { status: { not: 'DELETED' as const } } } } },
@@ -233,7 +234,7 @@ export class PrognozaWezlaService {
       konta: s._count.accounts,
       zapas: zapasPuli(s, { konta: s._count.accounts, swieza: swiezaTelemetria(swiezy.has(s.id), s._count.accounts), nowe30: nowe.get(s.id) ?? 0 }),
       rozjazdy: zgodnoscZManifestem(
-        { stackVersion: s.stackVersion, dbVersion: s.dbVersion, lsVersion: s.lsVersion, phpVersion: s.phpDefaultVersion },
+        { stackVersion: s.stackVersion, dbVersion: s.dbVersion, lsVersion: s.lsVersion, phpVersion: s.phpDefaultVersion, serwerWww: s.serwerWww },
         manifest,
       ).filter((p) => p.zgodne === false).length,
     }));

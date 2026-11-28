@@ -139,6 +139,23 @@ export function nastepnyKrokMariadb(obecna: string | null | undefined, cel: stri
   return SCIEZKA_MARIADB[i + 1];
 }
 
+/**
+ * Paczka 137 — serwer WWW per węzeł (Server.serwerWww). NULL = z manifestu floty; 'apache' = tryb tymczasowy na czas bety
+ * bez licencji LiteSpeed (Apache + CloudLinux mod_lsapi, PHP alt-php), 'litespeed' = jawnie LiteSpeed.
+ * Runbook: docs/ops/RUNBOOK_WEZEL_TYMCZASOWO_APACHE.md.
+ */
+export const SERWERY_WWW = ['apache', 'litespeed'] as const;
+export type SerwerWww = (typeof SERWERY_WWW)[number];
+
+export function czySerwerWww(v: unknown): v is SerwerWww {
+  return typeof v === 'string' && (SERWERY_WWW as readonly string[]).includes(v);
+}
+
+/** Manifest widziany przez jeden węzeł: nadpisanie serwera WWW z karty węzła > manifest floty. */
+export function manifestDlaWezla(m: ManifestStosu, serwerWww: string | null | undefined): ManifestStosu {
+  return czySerwerWww(serwerWww) ? { ...m, webserver: serwerWww } : m;
+}
+
 const q = (v: string) => `'${v.replace(/'/g, '')}'`;
 
 /** Treść /etc/verris-stack.env (bash `source`-owalny, bez sekretów). */
@@ -179,13 +196,19 @@ export function zgodnoscZManifestem(w: {
   dbVersion?: string | null;
   lsVersion?: string | null;
   phpVersion?: string | null;
+  /** Paczka 137 — Server.serwerWww (nadpisanie serwera WWW z karty węzła). */
+  serwerWww?: string | null;
 }, s: ManifestStosu = STOS_WEZLA): PozycjaZgodnosci[] {
   const zgodna = (fakt: string | null | undefined, ocz: string) =>
     fakt ? fakt === ocz || fakt.startsWith(`${ocz}.`) || fakt.includes(` ${ocz}.`) : null;
+  // Paczka 137 — węzeł tymczasowo na Apache (beta bez licencji LiteSpeed): wersja LiteSpeed tylko informacyjnie (bez WARN).
+  const naApache = manifestDlaWezla(s, w.serwerWww).webserver === 'apache';
   return [
     { co: 'Manifest stosu', oczekiwane: s.wersja, faktyczne: w.stackVersion ?? null, zgodne: w.stackVersion ? w.stackVersion === s.wersja : null },
     { co: 'MariaDB', oczekiwane: s.mariadb, faktyczne: w.dbVersion ?? null, zgodne: zgodna(w.dbVersion, s.mariadb) },
-    { co: 'LiteSpeed', oczekiwane: `${s.litespeedLinia}.x`, faktyczne: w.lsVersion ?? null, zgodne: zgodna(w.lsVersion, s.litespeedLinia) },
+    naApache
+      ? { co: 'LiteSpeed', oczekiwane: 'nie dotyczy – węzeł tymczasowo na Apache (bez licencji LiteSpeed)', faktyczne: w.lsVersion ?? null, zgodne: null }
+      : { co: 'LiteSpeed', oczekiwane: `${s.litespeedLinia}.x`, faktyczne: w.lsVersion ?? null, zgodne: zgodna(w.lsVersion, s.litespeedLinia) },
     { co: 'PHP (domyślne)', oczekiwane: s.php1, faktyczne: w.phpVersion ?? null, zgodne: zgodna(w.phpVersion, s.php1) },
   ];
 }

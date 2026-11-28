@@ -13,7 +13,7 @@ const SKRYPT = join(import.meta.dirname, '..', '..', '..', '..', 'ops', 'scripts
 
 type Naprawa = 'lsws' | 'cagefs' | 'nigdy';
 
-function wezel(o: { naprawa?: Naprawa; restartWezla?: boolean; uptime?: number; jednostki?: string[] } = {}) {
+function wezel(o: { naprawa?: Naprawa; restartWezla?: boolean; uptime?: number; jednostki?: string[]; webserver?: 'apache' | 'litespeed'; lswsStoi?: boolean } = {}) {
   const T = mkdtempSync(join(tmpdir(), 'straznik-'));
   const bin = join(T, 'bin');
   const lsws = join(T, 'lsws');
@@ -29,11 +29,13 @@ function wezel(o: { naprawa?: Naprawa; restartWezla?: boolean; uptime?: number; 
   writeFileSync(join(lsws, 'logs', 'error.log'), '2026-10-12 19:00:00.000 [INFO] start\n');
   writeFileSync(join(T, 'da', 'ovsekucx', 'domains.list'), 'd3.hvln.pl\n');
   writeFileSync(join(T, 'verris.conf'), `VERRIS_API_URL=https://api.test\nVERRIS_SERVER_ID=srv1\nVERRIS_IDENTITY_TOKEN=tok\n`);
+  // Paczka 137 — manifest stosu węzła (/etc/verris-stack.env); bez `webserver` plik pusty = LiteSpeed jak dotąd.
+  writeFileSync(join(T, 'verris-stack.env'), o.webserver ? `VERRIS_WEBSERVER='${o.webserver}'\n` : '');
   const stub = (nazwa: string, tresc: string, dir = bin) => {
     writeFileSync(join(dir, nazwa), `#!/bin/bash\nT='${T}'\necho "${nazwa} $*" >> "$T/wywolania"\n${tresc}\n`);
     chmodSync(join(dir, nazwa), 0o755);
   };
-  stub('lswsctrl', `case "$1" in status) echo "litespeed is running with PID 1.";; restart) [ "$(cat $T/naprawa)" = lsws ] && echo 200 > $T/kody;; esac`, join(lsws, 'bin'));
+  stub('lswsctrl', `case "$1" in status) ${o.lswsStoi ? 'echo "litespeed is not running."' : 'echo "litespeed is running with PID 1."'};; restart) [ "$(cat $T/naprawa)" = lsws ] && echo 200 > $T/kody;; esac`, join(lsws, 'bin'));
   stub('cagefsctl', `[ "$1" = "--remount-all" ] && [ "$(cat $T/naprawa)" = cagefs ] && echo 200 > $T/kody; echo "cagefs $1"`);
   stub('curl', [
     'args="$*"',
@@ -52,7 +54,7 @@ function wezel(o: { naprawa?: Naprawa; restartWezla?: boolean; uptime?: number; 
     '  is-enabled) grep -qx "$2" "$T/jednostki" && echo enabled || echo disabled;;',
     '  is-active) cat "$T/stan-$2" 2>/dev/null || echo active;;',
     '  start) [ -e "$T/start-dziala" ] && echo active > "$T/stan-$2";;',
-    '  restart|try-restart) [ "$2" = rsyslog ] || [ "$2" = rsyslog.service ] && [ -e "$T/rsyslog-naprawialny" ] && touch "$T/rsyslog-pisze";;',
+    '  restart|try-restart) [ "$2" = rsyslog ] || [ "$2" = rsyslog.service ] && [ -e "$T/rsyslog-naprawialny" ] && touch "$T/rsyslog-pisze"; [ "$2" = httpd ] && [ "$(cat $T/naprawa)" = lsws ] && echo 200 > $T/kody; true;;',
     'esac',
   ].join('\n'));
   stub('dmesg', 'cat "$T/dmesg"');
@@ -77,6 +79,8 @@ function wezel(o: { naprawa?: Naprawa; restartWezla?: boolean; uptime?: number; 
     VERRIS_PROC_UPTIME: join(T, 'uptime'),
     VERRIS_JOURNAL_DIR: join(T, 'journal'),
     VERRIS_SYSLOG_PLIK: join(T, 'messages'),
+    VERRIS_STACK_ENV: join(T, 'verris-stack.env'),
+    VERRIS_HTTPD_ERROR_LOG: join(T, 'httpd-error_log'),
   };
   const uruchom = (...args: string[]) => spawnSync('bash', [SKRYPT, ...args], { env, encoding: 'utf8' });
   const bledyLve = (n: number) => {
@@ -334,6 +338,60 @@ describe('verris-straznik — strażnik węzła', () => {
     expect(zle.status).toBe(1);
     expect(zle.stdout).toContain('LVE: 1 błędów w jądrze');
     expect(zle.stdout).toContain('strona d3.hvln.pl: HTTP 503');
+    expect(w.wywolania()).not.toContain('lswsctrl restart');
+  });
+});
+
+/**
+ * Paczka 137 — węzeł tymczasowo na Apache (beta bez licencji LiteSpeed, VERRIS_WEBSERVER='apache' z manifestu węzła).
+ * Przed poprawką strażnik co minutę podnosił lsws (po wygaśnięciu licencji start się nie udaje → zdarzenie i alarm co 30 min),
+ * a --sprawdz po aktualizacji zawsze zgłaszał „LiteSpeed nie działa”, więc każda fala kończyła się błędem.
+ */
+describe('verris-straznik — węzeł tymczasowo na Apache', () => {
+  it('pętla usług: pilnuje httpd, a lsws (bez licencji) nie podnosi', () => {
+    const w = wezel({ webserver: 'apache', lswsStoi: true, jednostki: ['lsws', 'httpd'] });
+    writeFileSync(join(w.T, 'stan-lsws'), 'failed');
+    writeFileSync(join(w.T, 'stan-httpd'), 'inactive');
+    writeFileSync(join(w.T, 'start-dziala'), '');
+    expect(w.uruchom().status).toBe(0);
+    expect(w.wywolania()).toContain('systemctl start httpd');
+    expect(w.wywolania()).not.toContain('systemctl start lsws');
+    expect(w.raporty().map((r) => r.rodzaj)).toEqual(['usluga:httpd']);
+  });
+
+  it('LiteSpeed (domyślnie) bez zmian: lsws w pętli usług, httpd nie', () => {
+    const w = wezel({ jednostki: ['lsws', 'httpd'] });
+    writeFileSync(join(w.T, 'stan-lsws'), 'failed');
+    writeFileSync(join(w.T, 'stan-httpd'), 'inactive');
+    w.uruchom();
+    expect(w.wywolania()).toContain('systemctl start lsws');
+    expect(w.wywolania()).not.toContain('systemctl start httpd');
+  });
+
+  it('--sprawdz: LiteSpeed nie działa (licencja), Apache działa → ok; Apache leży → błąd „Apache nie działa”', () => {
+    const w = wezel({ webserver: 'apache', lswsStoi: true });
+    writeFileSync(join(w.T, 'kody'), '200');
+    const ok = w.uruchom('--sprawdz');
+    expect(ok.stdout.trim()).toBe('VERRIS_STRAZNIK_SPRAWDZ=ok');
+    writeFileSync(join(w.T, 'stan-httpd'), 'failed');
+    const zle = w.uruchom('--sprawdz');
+    expect(zle.status).toBe(1);
+    expect(zle.stdout).toContain('Apache nie działa');
+    expect(zle.stdout).not.toContain('LiteSpeed');
+  });
+
+  it('LVE w jądrze: drabina restartuje httpd, nie lswsctrl; log LiteSpeed nie jest czytany', () => {
+    const w = wezel({ webserver: 'apache', lswsStoi: true });
+    w.uruchom();
+    w.bledyLve(5); // stary log LiteSpeed z błędami – na Apache bez znaczenia
+    w.uruchom();
+    expect(w.raporty()).toEqual([]);
+    writeFileSync(join(w.T, 'dmesg'), 'init_lve: lve_setup err -12\n');
+    w.uruchom();
+    const r = w.raporty().pop()!;
+    expect(r).toMatchObject({ rodzaj: 'lve', stan: 'naprawiono' });
+    expect(r.kroki.map((k) => k.krok)).toContain('1. restart Apache');
+    expect(w.wywolania()).toContain('systemctl restart httpd');
     expect(w.wywolania()).not.toContain('lswsctrl restart');
   });
 });

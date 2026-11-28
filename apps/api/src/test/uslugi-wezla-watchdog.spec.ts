@@ -20,7 +20,7 @@ const PYTHON = (() => {
   return m[1].replace(/\nmain\(\)\s*$/, '\n');
 })();
 
-function uslugiAgenta(jednostki: Record<string, Record<string, string>>, bezSystemctl = false): unknown {
+function uslugiAgenta(jednostki: Record<string, Record<string, string>>, bezSystemctl = false, stos = ''): unknown {
   const kat = mkdtempSync(join(tmpdir(), 'verris-lve-svc-'));
   const bin = join(kat, 'systemctl');
   writeFileSync(
@@ -36,7 +36,8 @@ for k in a[2].split("=", 1)[1].split(","):
 `,
   );
   chmodSync(bin, 0o755);
-  const kod = `${PYTHON}\nSYSTEMCTL_BIN = ${JSON.stringify(bezSystemctl ? join(kat, 'nie-ma') : bin)}\nimport json as _j\nprint("WYNIK=" + _j.dumps(services_block()))\n`;
+  writeFileSync(join(kat, 'verris-stack.env'), stos);
+  const kod = `${PYTHON}\nSYSTEMCTL_BIN = ${JSON.stringify(bezSystemctl ? join(kat, 'nie-ma') : bin)}\nSTACK_ENV = ${JSON.stringify(join(kat, 'verris-stack.env'))}\nimport json as _j\nprint("WYNIK=" + _j.dumps(services_block()))\n`;
   const out = execFileSync('python3', ['-I', '-c', kod], {
     env: { PATH: process.env.PATH ?? '', VERRIS_API_URL: 'http://127.0.0.1:9', VERRIS_SERVER_ID: 's', VERRIS_IDENTITY_TOKEN: 't', LOG: join(kat, 'log') },
     encoding: 'utf8',
@@ -62,6 +63,16 @@ describe('F3.4 — watchdog usług: agent verris-lve', () => {
       { k: 'mariadb', s: 'failed', e: 'enabled' },
       { k: 'named', s: 'inactive', e: 'disabled' },
     ]);
+  });
+
+  it('paczka 137 – węzeł tymczasowo na Apache: „www” = httpd, nie wyłączony lsws; LiteSpeed bez zmian', () => {
+    const jednostki = {
+      'lsws.service': { LoadState: 'loaded', ActiveState: 'inactive', UnitFileState: 'disabled' },
+      'httpd.service': { LoadState: 'loaded', ActiveState: 'active', UnitFileState: 'enabled' },
+    };
+    expect(uslugiAgenta(jednostki, false, "VERRIS_WEBSERVER='apache'\n")).toEqual([{ k: 'www', s: 'active', e: 'enabled' }]);
+    expect(uslugiAgenta(jednostki, false, "VERRIS_WEBSERVER='litespeed'\n")).toEqual([{ k: 'www', s: 'inactive', e: 'disabled' }]);
+    expect(uslugiAgenta(jednostki)).toEqual([{ k: 'www', s: 'inactive', e: 'disabled' }]);
   });
 
   it('bez systemctl na węźle — brak bloku (None), nie „wszystko działa”', () => {

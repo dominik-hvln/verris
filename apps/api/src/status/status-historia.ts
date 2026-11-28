@@ -105,6 +105,61 @@ export function scalPoKluczu(wiersze: WierszKubelka[]): Map<string, Kubelek> {
   return m;
 }
 
+/**
+ * Paczka 137 — historia usługi węzłów ważona węzłami, nie sondami. Dotąd próbki wszystkich sond usługi szły do jednego
+ * worka: węzeł z trzema ręcznymi sondami ważył trzy razy tyle co węzeł z jedną, a gdy sonda była jedna, jej węzeł
+ * „był” całą usługą. Teraz w każdym dniu/godzinie każda jednostka (węzeł albo grupa sond platformy) ma ten sam
+ * udział: dostępność = średnia dostępności jednostek, a liczba próbek (mianownik) zostaje jak była. Przy jednej
+ * jednostce wynik jest identyczny jak wcześniej. `success` zaokrąglone do całości — progi `stanDnia` liczą na liczbach
+ * całkowitych.
+ */
+export function scalPoJednostkach(wiersze: Array<WierszKubelka & { jednostka: string }>): Map<string, Kubelek> {
+  const poKluczu = new Map<string, Map<string, Kubelek>>();
+  for (const w of wiersze) {
+    const jednostki = poKluczu.get(w.key) ?? new Map<string, Kubelek>();
+    const k = jednostki.get(w.jednostka) ?? { total: 0, success: 0, latencyWeighted: 0 };
+    k.total += w.total;
+    k.success += w.success;
+    k.latencyWeighted += w.latencyWeighted;
+    jednostki.set(w.jednostka, k);
+    poKluczu.set(w.key, jednostki);
+  }
+  const wynik = new Map<string, Kubelek>();
+  for (const [klucz, jednostki] of poKluczu) {
+    const zDanymi = [...jednostki.values()].filter((k) => k.total > 0);
+    if (!zDanymi.length) continue;
+    const total = zDanymi.reduce((a, k) => a + k.total, 0);
+    const udzial = zDanymi.reduce((a, k) => a + k.success / k.total, 0) / zDanymi.length;
+    const opoznienie = zDanymi.reduce((a, k) => a + k.latencyWeighted / k.total, 0) / zDanymi.length;
+    wynik.set(klucz, { total, success: Math.round(total * udzial), latencyWeighted: total * opoznienie });
+  }
+  return wynik;
+}
+
+/** Stan usługi na jednym węźle; MAINTENANCE = węzeł wyciszony przez operatora (Server.wyciszonyDo). */
+export type StanWezla = 'OK' | 'DEGRADED' | 'DOWN' | 'MAINTENANCE';
+export type StanUslugi = 'OK' | 'DEGRADED' | 'DOWN' | 'MAINTENANCE';
+
+const CZEGO_DOTYCZY: Record<string, string> = { strony: 'stron', poczta: 'skrzynek', bazy: 'baz danych', dns: 'domen' };
+
+/**
+ * Paczka 137 — stan usługi węzłów z wielu węzłów. Dotąd jedna sonda DOWN = cała usługa DOWN („awaria” na czerwono
+ * dla wszystkich klientów). Teraz: wszystkie węzły DOWN = awaria; część DOWN = DEGRADED z komunikatem, że problem
+ * dotyczy części stron; węzły wyciszone nie liczą się do stanu (gdy wyciszone są wszystkie — prace serwisowe).
+ */
+export function stanUslugiWezlow(klucz: string, stany: StanWezla[]): { state: StanUslugi; komunikat: string | null } {
+  const zywe = stany.filter((s) => s !== 'MAINTENANCE');
+  const wyciszone = stany.length - zywe.length;
+  if (!zywe.length) return { state: wyciszone ? 'MAINTENANCE' : 'OK', komunikat: wyciszone ? 'Trwają prace serwisowe.' : null };
+  const down = zywe.filter((s) => s === 'DOWN').length;
+  if (down === zywe.length) return { state: 'DOWN', komunikat: null };
+  if (down > 0) {
+    return { state: 'DEGRADED', komunikat: `Problem dotyczy części ${CZEGO_DOTYCZY[klucz] ?? 'usług'} – pozostałe działają.` };
+  }
+  if (zywe.some((s) => s === 'DEGRADED')) return { state: 'DEGRADED', komunikat: null };
+  return { state: 'OK', komunikat: wyciszone ? 'Część serwerów jest w pracach serwisowych – pozostałe działają.' : null };
+}
+
 /** Dzień kalendarzowy w Europe/Warsaw jako 'YYYY-MM-DD' (granice dni zgodne z SQL w StatusService). */
 export function dzienWarszawski(t: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' }).format(t);

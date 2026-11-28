@@ -165,7 +165,7 @@ export class PrzegladWezlaService {
     const pozycje = [
       { co: 'DirectAdmin', oczekiwane: manifest.daKanal, faktyczne: s.daVersion, zgodne: null as boolean | null },
       ...zgodnoscZManifestem(
-        { stackVersion: s.stackVersion, dbVersion: s.dbVersion, lsVersion: s.lsVersion, phpVersion: s.phpDefaultVersion },
+        { stackVersion: s.stackVersion, dbVersion: s.dbVersion, lsVersion: s.lsVersion, phpVersion: s.phpDefaultVersion, serwerWww: s.serwerWww },
         manifest,
       ),
       { co: 'CloudLinux (LVE)', oczekiwane: '–', faktyczne: s.clVersion, zgodne: null },

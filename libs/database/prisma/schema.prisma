@@ -766,6 +766,13 @@ model Server {
   maintenanceStartedAt  DateTime?
   maintenanceStartedById String?
 
+  // Paczka 137 — wyciszenie węzła (np. węzeł testowy bez licencji). Do tej chwili sondy węzła nie dają czerwonego
+  // statusu publicznego ani webhooków, alarmy (strażnik, zadania, telemetria) zostają tylko w panelu – bez e-maili
+  // i ntfy, a metryki Grafany go pomijają. NIE zwalnia z SLA: incydenty dalej się otwierają i liczą do rekompensat
+  // (§15 ust. 7 wyłącza tylko prace zapowiedziane 48 h wcześniej). Ustawia ADMIN z powodem (audyt).
+  wyciszonyDo           DateTime?
+  wyciszeniePowod       String?
+
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
@@ -786,6 +793,12 @@ model Server {
   daLicenseKeyEnc    String?
   clActivationKeyEnc String?
   lsSerialEnc        String?
+
+  // Paczka 137 — serwer WWW węzła: NULL = z manifestu floty (VERRIS_WEBSERVER), 'apache' | 'litespeed' =
+  // nadpisanie per węzeł. 'apache' to tryb tymczasowy na czas bety bez licencji LiteSpeed (Apache + CloudLinux
+  // mod_lsapi, PHP alt-php); po zakupie licencji jedno przełączenie wraca na LiteSpeed. Runbook:
+  // docs/ops/RUNBOOK_WEZEL_TYMCZASOWO_APACHE.md.
+  serwerWww          String?
 
   accounts        Account[]
   bootstrapTokens BootstrapToken[]
@@ -2909,6 +2922,9 @@ model ServiceProbe {
   // Whether to publish this probe on the public status page. Lets ops keep
   // internal-only probes (e.g. DA_API) while only HTTP/HTTPS/SMTP are public.
   isPublic       Boolean        @default(true)
+  // Paczka 137 — sonda HTTPS węzła zakładana i pilnowana automatycznie (SondyWezlowService) dla każdego węzła
+  // ACTIVE/MAINTENANCE. Ręczne sondy mają false i automat ich nie rusza.
+  automatyczna   Boolean        @default(false)
 
   // Cached counters maintained by the engine so reads are O(1).
   consecutiveFailures Int       @default(0)
@@ -2951,6 +2967,8 @@ model ProbeSample {
   maxLatencyMs   Int          @default(0)
   // Last error code (HTTP status, errno, etc.) — null when bucket is healthy.
   errorCode      String?
+  // Paczka 137 — próbka z czasu wyciszenia węzła (Server.wyciszonyDo): nie wchodzi do publicznej historii dostępności.
+  wyciszona      Boolean      @default(false)
 
   createdAt      DateTime     @default(now())
 

@@ -104,6 +104,24 @@ describe('Strażnik węzła – raporty i alarmy', () => {
     expect(await prisma().notification.count({ where: { title: { contains: 'naprawa strażnika nie zakończyła się' } } })).toBe(1);
   });
 
+  it('paczka 137: ta sama awaria w kolejnych zdarzeniach (nowy UUID co 30 min) – jeden alarm; wyciszony węzeł – tylko panel', async () => {
+    await admin();
+    const w = await utworzWezel({ name: 't1' });
+    const { straznik } = uslugi();
+    const lsws = (id: string) => zdarzenie('nie_naprawiono', { id, rodzaj: 'usluga:lsws', objaw: 'Usługa lsws włączona, a w stanie: failed.' });
+    await straznik.przyjmij(w.id, lsws('11111111-0d3a-4b8e-9b1a-1c2d3e4f5a6b'));
+    await straznik.przyjmij(w.id, lsws('22222222-0d3a-4b8e-9b1a-1c2d3e4f5a6b'));
+    await straznik.przyjmij(w.id, lsws('33333333-0d3a-4b8e-9b1a-1c2d3e4f5a6b'));
+    expect(push).toHaveLength(1);
+    expect(maile).toHaveLength(1);
+
+    const t2 = await utworzWezel({ name: 't2', wyciszonyDo: new Date(Date.now() + 3_600_000), wyciszeniePowod: 'beta bez licencji' });
+    await straznik.przyjmij(t2.id, lsws('44444444-0d3a-4b8e-9b1a-1c2d3e4f5a6b'));
+    expect(push).toHaveLength(1);
+    expect(maile).toHaveLength(1);
+    expect(await prisma().notification.findFirst({ where: { title: { startsWith: '[węzeł wyciszony] Węzeł t2' } } })).not.toBeNull();
+  });
+
   it('wyłącznik restartu węzła: domyślnie włączony, admin wyłącza (dziennik); lista zdarzeń bez pełnej diagnozy, diagnoza osobno', async () => {
     const a = await admin();
     const w = await utworzWezel({ name: 't1' });
