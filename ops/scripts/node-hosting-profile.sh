@@ -1023,15 +1023,22 @@ configure_apache_zamiast_litespeed() {
   fi
   # Na DirectAdmin z LiteSpeed httpd.service bywa aliasem lsws — wtedy Apache nie jest zbudowany, a „disable lsws”
   # zatrzymałby jedyny serwer WWW. [do weryfikacji: docs.directadmin.com — jednostki po ./build apache]
-  if [ "$(systemctl show -p Id --value httpd 2>/dev/null)" = "lsws.service" ]; then
-    log_fail "Apache: httpd.service wskazuje na LiteSpeed (lsws) — Apache niezbudowany (./build apache); lsws bez zmian"
+  # Paczka 138 — t1 29.11: lsws to alias (`systemctl is-enabled lsws` → alias), prawdziwa jednostka to litespeed.service.
+  # systemd nie wyłącza jednostki po nazwie aliasu, więc rozwiązujemy alias do Id (systemctl show -p Id).
+  local httpd_id
+  httpd_id="$(systemctl show -p Id --value httpd 2>/dev/null || true)"
+  if [ "$httpd_id" = "lsws.service" ] || [ "$httpd_id" = "litespeed.service" ] || [ "$httpd_id" = "lshttpd.service" ]; then
+    log_fail "Apache: httpd.service wskazuje na LiteSpeed ($httpd_id) — Apache niezbudowany (./build apache); LiteSpeed bez zmian"
     return 0
   fi
   if systemd_unit_exists lsws; then
-    if systemctl disable --now lsws >/dev/null 2>&1; then
-      log_ok "LiteSpeed (lsws) zatrzymany i wyłączony"
+    local ls_id
+    ls_id="$(systemctl show -p Id --value lsws 2>/dev/null || true)"
+    [ -n "$ls_id" ] || ls_id="lsws.service"
+    if systemctl disable --now "$ls_id" >/dev/null 2>&1; then
+      log_ok "LiteSpeed ($ls_id) zatrzymany i wyłączony"
     else
-      log_warn "systemctl disable --now lsws zwrócił błąd"
+      log_warn "systemctl disable --now $ls_id zwrócił błąd"
     fi
   fi
   if systemctl enable --now httpd >/dev/null 2>&1 && systemctl is-active --quiet httpd; then

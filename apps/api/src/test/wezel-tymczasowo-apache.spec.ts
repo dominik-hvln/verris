@@ -13,7 +13,7 @@ const PROFIL = readFileSync(join(SKRYPTY, 'node-hosting-profile.sh'), 'utf8');
 // Wszystko przed częścią główną (definicje funkcji i zmiennych) — bez uruchamiania profilu.
 const DEFINICJE = PROFIL.slice(0, PROFIL.indexOf('\nrequire_root\n\necho "=== Verris hosting profile ==="'));
 
-function profil(o: { webserver?: string; skipBuild?: boolean; httpd?: boolean; lsws?: boolean; httpdAliasLsws?: boolean }) {
+function profil(o: { webserver?: string; skipBuild?: boolean; httpd?: boolean; lsws?: boolean; httpdAliasLsws?: boolean; lswsAlias?: string }) {
   const T = mkdtempSync(join(tmpdir(), 'profil-apache-'));
   const bin = join(T, 'bin');
   const da = join(T, 'da');
@@ -32,7 +32,7 @@ function profil(o: { webserver?: string; skipBuild?: boolean; httpd?: boolean; l
     'case "$1" in',
     `  list-unit-files) case "$2" in httpd*) ${o.httpd === false ? 'exit 1' : 'exit 0'};; lsws*) ${o.lsws === false ? 'exit 1' : 'exit 0'};; *) exit 0;; esac;;`,
     '  is-active) exit 0;;',
-    `  show) ${o.httpdAliasLsws ? 'echo lsws.service' : 'echo "$3.service"'};;`,
+    `  show) case "$5" in httpd) ${o.httpdAliasLsws ? 'echo litespeed.service' : 'echo httpd.service'};; lsws) ${o.lswsAlias ? `echo ${o.lswsAlias}` : 'echo lsws.service'};; *) echo "$5.service";; esac;;`,
     'esac',
   ].join('\n'));
   stub(join(bin, 'lswsctrl'), 'true');
@@ -59,7 +59,7 @@ describe('profil węzła – Apache tymczasowo (bez licencji LiteSpeed)', () => 
     expect(p.wyw).toContain('build set php1_mode lsphp');
     expect(p.wyw).toEqual(expect.arrayContaining(['build apache', 'build rewrite_confs']));
     expect(p.wyw).not.toContain('build litespeed');
-    expect(p.wyw).toEqual(expect.arrayContaining(['systemctl disable --now lsws', 'systemctl enable --now httpd']));
+    expect(p.wyw).toEqual(expect.arrayContaining(['systemctl disable --now lsws.service', 'systemctl enable --now httpd']));
     expect(p.wyw.some((w) => w.startsWith('lswsctrl'))).toBe(false);
     expect(p.wyjscie).toContain('LiteSpeed throttling — brak LSWS albo węzeł na Apache');
   });
@@ -67,14 +67,21 @@ describe('profil węzła – Apache tymczasowo (bez licencji LiteSpeed)', () => 
   it('apache z --skip-build: bez przebudowy; bez jednostki httpd lsws zostaje nietknięty i jest [FAIL]', () => {
     const p = profil({ webserver: 'apache', skipBuild: true, httpd: false });
     expect(p.wyw.some((w) => /^build (apache|php|clean|rewrite_confs|litespeed)$/.test(w))).toBe(false);
-    expect(p.wyw).not.toContain('systemctl disable --now lsws');
+    expect(p.wyw.some((w) => w.startsWith('systemctl disable --now'))).toBe(false);
     expect(p.wyjscie).toContain('[FAIL] Apache: brak jednostki httpd');
   });
 
   it('apache, a httpd.service to alias lsws (Apache niezbudowany): lsws nie jest wyłączany, [FAIL]', () => {
     const p = profil({ webserver: 'apache', skipBuild: true, httpdAliasLsws: true });
+    expect(p.wyw.some((w) => w.startsWith('systemctl disable --now'))).toBe(false);
+    expect(p.wyjscie).toContain('[FAIL] Apache: httpd.service wskazuje na LiteSpeed (litespeed.service)');
+  });
+
+  it('paczka 138 (t1): lsws to alias litespeed.service – wyłączana prawdziwa jednostka, nie nazwa aliasu', () => {
+    const p = profil({ webserver: 'apache', lswsAlias: 'litespeed.service' });
+    expect(p.wyw).toContain('systemctl disable --now litespeed.service');
     expect(p.wyw).not.toContain('systemctl disable --now lsws');
-    expect(p.wyjscie).toContain('[FAIL] Apache: httpd.service wskazuje na LiteSpeed');
+    expect(p.wyjscie).toContain('LiteSpeed (litespeed.service) zatrzymany i wyłączony');
   });
 
   it('litespeed (domyślnie): jak dotąd – build litespeed i lswsctrl restart, lsws nie jest wyłączany', () => {
@@ -83,7 +90,7 @@ describe('profil węzła – Apache tymczasowo (bez licencji LiteSpeed)', () => 
     expect(p.wyw).toContain('build litespeed');
     expect(p.wyw).not.toContain('build apache');
     expect(p.wyw).toContain('lswsctrl restart');
-    expect(p.wyw).not.toContain('systemctl disable --now lsws');
+    expect(p.wyw.some((w) => w.startsWith('systemctl disable --now'))).toBe(false);
   });
 });
 
