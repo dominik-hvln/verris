@@ -76,7 +76,8 @@ describe('decyzja 14 — profil węzła: wszystkie wersje alt-php z repozytorium
     const blok = wycinek('ops/scripts/node-hosting-profile.sh', '# Decyzja 14 — lista z repozytorium (po dodaniu repo php-els)', 'cldiag --check-php-selector');
     expect(blok.indexOf('php_wersje_z_repo')).toBeLessThan(blok.indexOf('VERRIS_PHP_VERSIONS'));
     expect(blok).toMatch(/if \[ -z "\$\{php_z_repo\/\/ \/\}" \]; then/);
-    expect(blok).toContain('dnf groupinstall -y "alt-php${v/./}"');
+    expect(blok).toContain('php_zainstaluj_wersje "$v"');
+    expect(czytaj('ops/scripts/node-hosting-profile.sh')).toContain('dnf groupinstall -y "alt-php${vv}"');
     // repo php-els dodane PRZED odczytem listy
     const t = czytaj('ops/scripts/node-hosting-profile.sh');
     expect(t.indexOf('dnf install -y els-php-release')).toBeLessThan(t.indexOf('php_z_repo=$(php_wersje_z_repo'));

@@ -822,9 +822,13 @@ port_is_listening() {
   return 1
 }
 
+# Paczka 139 — t1 29.11: `systemctl list-unit-files httpd` nie pasuje do httpd.service (wzorzec dopasowuje pełną nazwę
+# jednostki), więc profil Apache zgłaszał „brak jednostki httpd”, choć CustomBuild ją utworzył i uruchomił. Nazwa bez
+# rozszerzenia dostaje „.service”; aliasy (np. lsws.service → litespeed.service) też są na liście list-unit-files.
 systemd_unit_exists() {
   local unit="$1"
-  systemctl list-unit-files "$unit" >/dev/null 2>&1
+  case "$unit" in *.*) ;; *) unit="${unit}.service" ;; esac
+  systemctl list-unit-files "$unit" --no-legend 2>/dev/null | grep -q "^${unit}[[:space:]]"
 }
 
 enable_and_restart_unit() {
@@ -1197,6 +1201,20 @@ DCONF
 php_wersje_z_repo() {
   dnf -q repoquery --qf '%{name}\n' 'alt-php[0-9][0-9]*-cli' 2>/dev/null \
     | sed -nE 's/^alt-php([0-9])([0-9]+)-cli$/\1.\2/p' | sort -u
+}
+# Paczka 139 — t1 29.11: alt-php86 8.6.0 jest już w repo php-els, ale grupy „alt-php86” jeszcze nie ma („Module or
+# Group 'alt-php86' is not available”) – CloudLinux publikuje grupę później niż pakiety. Najpierw groupinstall (zalecany
+# w KB CloudLinux „Install alt-php on CloudLinux 10”), a gdy selektor dalej nie zna wersji – pakiety bazowe po nazwie
+# (bez -devel/-debuginfo/-debugsource). [do weryfikacji: docs.cloudlinux.com – skład grupy alt-phpXY]
+php_w_selektorze() { selectorctl --list --interpreter=php 2>/dev/null | awk '{print $1}' | grep -qx "$1"; }
+php_zainstaluj_wersje() {
+  local v="$1" vv="${1/./}"
+  php_w_selektorze "$v" && return 0
+  dnf groupinstall -y "alt-php${vv}" >>/var/log/verris-alt-php.log 2>&1 || true
+  php_w_selektorze "$v" && return 0
+  dnf install -y --skip-broken "alt-php${vv}" "alt-php${vv}-*" -x "alt-php${vv}-*devel*" -x "alt-php${vv}-*debug*" \
+    >>/var/log/verris-alt-php.log 2>&1 || true
+  php_w_selektorze "$v"
 }
 # Wersje „X.Y” od najnowszej (8.10 przed 8.9), bez powtórzeń, w jednej linii.
 php_sortuj() { tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+$' | sort -t. -k1,1nr -k2,2nr -u | tr '\n' ' ' | sed 's/ $//'; }
@@ -1870,11 +1888,15 @@ $rc_blok"
       fi
       # shellcheck disable=SC2086
       php_wersje=$(php_od_minimum "${VERRIS_PHP_MIN:?$BRAK_MANIFESTU}" $php_z_repo)
+      local php_najnowsza php_brak_nowa=""
+      php_najnowsza="${php_wersje%% *}"
       for v in $php_wersje; do
-        selectorctl --list --interpreter=php 2>/dev/null | awk '{print $1}' | grep -qx "$v" && continue
-        dnf groupinstall -y "alt-php${v/./}" >>/var/log/verris-alt-php.log 2>&1 || true
-        selectorctl --list --interpreter=php 2>/dev/null | awk '{print $1}' | grep -qx "$v" || php_brak="$php_brak $v"
+        php_zainstaluj_wersje "$v" && continue
+        # Najnowsza wersja świeżo w repo (pakiety bez kompletu/selektora) – ostrzeżenie, doinstaluje się przy kolejnym
+        # profilu; brak starszej wersji (strony klientów mogą jej używać) – błąd.
+        if [ "$v" = "$php_najnowsza" ]; then php_brak_nowa="$v"; else php_brak="$php_brak $v"; fi
       done
+      [ -z "$php_brak_nowa" ] || log_warn "PHP Selector: najnowsza wersja $php_brak_nowa jest w repo, ale jeszcze się nie instaluje (CloudLinux publikuje ją etapami) – kolejny profil spróbuje ponownie; /var/log/verris-alt-php.log"
       cldiag --check-php-selector >/dev/null 2>&1 || true
       # OPcache domyślnie dla każdej wersji (selectorctl bez --user = ustawienie wersji; konta z własnym
       # wyborem rozszerzeń zachowują swój). Retest D3 29.09: strony działały bez OPcache

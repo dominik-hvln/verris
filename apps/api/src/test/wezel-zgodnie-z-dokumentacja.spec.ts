@@ -204,12 +204,14 @@ describe('skrypty węzła — polecenia z oficjalnej dokumentacji', () => {
   it('profil: alt-php z repo php-els (CL10) i sprawdzenie każdej wersji w selektorze, bez OK na ślepo', () => {
     const t = czytaj('node-hosting-profile.sh');
     expect(t).toContain('els-php-release');
-    expect(t).toMatch(/groupinstall -y "alt-php\$\{v\/\.\/\}"/);
+    // Paczka 139: groupinstall w php_zainstaluj_wersje (alt-php${vv}), z zapasem na pakiety, gdy grupy jeszcze nie ma.
+    expect(t).toMatch(/groupinstall -y "alt-php\$\{vv\}"/);
     // Decyzja 14 (3.11.2026) — wszystkie wersje z repozytorium od VERRIS_PHP_MIN; lista z manifestu tylko jako zapas
     // (bez własnej domyślnej w skrypcie). Zachowanie funkcji: src/test/php-wszystkie-wersje.spec.ts.
     expect(t).toMatch(/php_od_minimum "\$\{VERRIS_PHP_MIN:\?\$BRAK_MANIFESTU\}" \$php_z_repo/);
     expect(t).toMatch(/php_z_repo="\$\{VERRIS_PHP_VERSIONS:\?\$BRAK_MANIFESTU\}"/);
-    expect(t).toMatch(/for v in \$php_wersje; do\n\s+selectorctl --list --interpreter=php/);
+    expect(t).toMatch(/for v in \$php_wersje; do\n\s+php_zainstaluj_wersje "\$v" && continue/);
+    expect(t).toContain('php_w_selektorze() { selectorctl --list --interpreter=php');
     expect(t).toContain('log_fail "PHP Selector: brak wersji');
   });
 

@@ -30,7 +30,8 @@ function profil(o: { webserver?: string; skipBuild?: boolean; httpd?: boolean; l
   stub(join(cb, 'build'), '[ "$1" = set ] && sed -i "s/^$2=.*/$2=$3/" options.conf; true');
   stub(join(bin, 'systemctl'), [
     'case "$1" in',
-    `  list-unit-files) case "$2" in httpd*) ${o.httpd === false ? 'exit 1' : 'exit 0'};; lsws*) ${o.lsws === false ? 'exit 1' : 'exit 0'};; *) exit 0;; esac;;`,
+    // Jak prawdziwy systemctl: wzorzec dopasowuje PEŁNĄ nazwę jednostki ("httpd" nie pasuje do httpd.service).
+    `  list-unit-files) case "$2" in httpd.service) ${o.httpd === false ? 'exit 1' : 'echo "httpd.service enabled enabled"'};; lsws.service) ${o.lsws === false ? 'exit 1' : 'echo "lsws.service alias -"'};; *.service) echo "$2 enabled enabled";; *) exit 1;; esac;;`,
     '  is-active) exit 0;;',
     `  show) case "$5" in httpd) ${o.httpdAliasLsws ? 'echo litespeed.service' : 'echo httpd.service'};; lsws) ${o.lswsAlias ? `echo ${o.lswsAlias}` : 'echo lsws.service'};; *) echo "$5.service";; esac;;`,
     'esac',
