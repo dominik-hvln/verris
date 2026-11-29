@@ -362,8 +362,17 @@ verify_live_readiness() {
     log_warn "db_governor nieaktywny (możliwe na niektórych buildach CL)"
   fi
 
-  # LiteSpeed
-  if [ -x /usr/local/lsws/bin/lswsctrl ]; then
+  # Serwer WWW wg manifestu (paczka 140): węzeł tymczasowo na Apache (VERRIS_WEBSERVER=apache, paczka 137) ma
+  # binarkę LiteSpeeda po wygaśnięciu licencji, ale wyłączoną jednostkę – sprawdzamy httpd, nie lswsctrl.
+  # shellcheck disable=SC1091
+  [ -r /etc/verris-stack.env ] && . /etc/verris-stack.env
+  if [ "${VERRIS_WEBSERVER:-}" = "apache" ]; then
+    if systemctl is-active --quiet httpd 2>/dev/null; then
+      log_ok "Apache (httpd) aktywny – węzeł tymczasowo bez LiteSpeeda"
+    else
+      log_fail "Apache (httpd) nieaktywny – węzeł ustawiony na Apache (VERRIS_WEBSERVER=apache)"
+    fi
+  elif [ -x /usr/local/lsws/bin/lswsctrl ]; then
     if /usr/local/lsws/bin/lswsctrl status 2>/dev/null | grep -qi 'running\|online'; then
       log_ok "LiteSpeed running"
     else

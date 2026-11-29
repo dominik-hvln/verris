@@ -478,6 +478,28 @@ else
   rm -f /etc/verris-stack.env.tmp
 fi
 
+# Paczka 140 — strażnik węzła odświeżany przez agenta, nie tylko przy instalacji agenta z panelu. Po przejściu t1
+# na Apache (paczka 137) strażnik z instalacji nadal sprawdzał LiteSpeed i zgłaszał awarię działającego węzła.
+# Co najwyżej raz na 10 min; podpis sprawdza verris-fetch; podmiana tylko gdy treść inna i składnia poprawna.
+STRAZNIK_BIN=/usr/local/bin/verris-straznik.sh
+STRAZNIK_ZNACZNIK=/var/run/verris-straznik.odswiezony
+if [ -x "$STRAZNIK_BIN" ] && [ -z "$(find "$STRAZNIK_ZNACZNIK" -mmin -10 2>/dev/null)" ]; then
+  touch "$STRAZNIK_ZNACZNIK" 2>/dev/null || true
+  if verris-fetch /agent/tasks/straznik/script "$STRAZNIK_BIN.tmp" 30 2>>"$LOG" \\
+    && [ -s "$STRAZNIK_BIN.tmp" ] && [ "$(head -c 2 "$STRAZNIK_BIN.tmp")" = '#!' ] \\
+    && bash -n "$STRAZNIK_BIN.tmp" 2>>"$LOG"; then
+    if cmp -s "$STRAZNIK_BIN.tmp" "$STRAZNIK_BIN"; then
+      rm -f "$STRAZNIK_BIN.tmp"
+    elif chmod 755 "$STRAZNIK_BIN.tmp" && mv -f "$STRAZNIK_BIN.tmp" "$STRAZNIK_BIN"; then
+      echo "$(date -Is) [verris] strażnik węzła odświeżony z control-plane" >>"$LOG"
+    else
+      rm -f "$STRAZNIK_BIN.tmp"
+    fi
+  else
+    rm -f "$STRAZNIK_BIN.tmp"
+  fi
+fi
+
 task_instance() { printf '%s' "$1" | tr -d '-'; }
 
 task_is_running() {
