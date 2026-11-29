@@ -1,7 +1,7 @@
 import { TicketsService } from '../tickets/tickets.service.js';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { MigrationStatus } from '@verris/database';
+import { MigrationStatus, NodeTaskKind, NodeTaskStatus } from '@verris/database';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DirectAdminService } from '../servers/directadmin.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -9,6 +9,8 @@ import { MailerService } from '../mail/mailer.service.js';
 import { escapeMarkdown, renderEmailShell } from '../mail/templates/_layouts/email-shell.js';
 import { MigrationOrchestratorService } from './migration-orchestrator.service.js';
 import { opiekunSlownie, terminSlownie } from '../tickets/opieka-zgloszen.service.js';
+import { OdtworzenieNaWezleService, przyczynaBledu } from './odtworzenie-na-wezle.service.js';
+import { ARCHIVE_RE } from './offsite-restore.service.js';
 
 function formatBytes(value: bigint): string {
   const bytes = Number(value);
@@ -34,6 +36,7 @@ export class MigrationWorkerScheduler {
     private readonly mailer: MailerService,
     private readonly orchestrator: MigrationOrchestratorService,
     private readonly tickets: TicketsService,
+    @Optional() private readonly przeniesienie?: OdtworzenieNaWezleService,
   ) {}
 
   /**
@@ -338,6 +341,7 @@ export class MigrationWorkerScheduler {
     this.zajetyWnioski = true;
     try {
       await this.przetworzWnioski();
+      await this.postepPrzeniesien();
     } finally {
       this.zajetyWnioski = false;
     }
@@ -387,6 +391,12 @@ export class MigrationWorkerScheduler {
         select: { id: true },
       });
       if (alreadyProcessed) continue;
+
+      // Paczka 141 (G-7) — przeniesienie konta między węzłami Verris bez zgłoszenia: eksport → odtworzenie → przepięcie.
+      if (req.type === 'MIGRATION_INTERNAL_REQUESTED' && this.przeniesienie) {
+        await this.zlecPrzeniesienie(req);
+        continue;
+      }
 
       try {
         await this.directAdmin.createHostingSiteBackupNow(req.subscriptionId, req.subscription.userId);
@@ -449,6 +459,140 @@ export class MigrationWorkerScheduler {
     }
   }
 
+  /**
+   * Paczka 141 (G-7) — przeniesienie konta na inny węzeł. Do 29.11 wniosek dawał tylko kopię w DirectAdminie i
+   * zgłoszenie, a konto przenosił ręcznie operator. Teraz łańcuch zadań węzłów:
+   *  1. eksport (węzeł źródłowy): świeża kopia konta do magazynu off-site,
+   *  2. odtworzenie (węzeł docelowy, H-16): DirectAdmin zakłada konto z IP węzła docelowego,
+   *  3. NodeTasksService po „VERRIS-OFFSITE-RESTORED” przepina konto, delegację NS i adres techniczny, a stare konto
+   *     archiwizuje i zawiesza dopiero, gdy DNS przestanie na nie wskazywać (konto-sierota, istniejący porządek H-16).
+   * Stan wniosku: MIGRATION_INTERNAL_QUEUED (automatyczna) → MIGRATION_INTERNAL_RESTORE_QUEUED → COMPLETED | FAILED.
+   */
+  private async zlecPrzeniesienie(req: { id: string; subscriptionId: string; details: unknown; subscription: { userId: string } }) {
+    const d = (req.details ?? {}) as { targetServerId?: string; requestedBy?: string };
+    try {
+      if (!d.targetServerId) throw new Error('Wniosek bez węzła docelowego.');
+      const zadanie = await this.przeniesienie!.eksportDoPrzeniesienia(req.subscriptionId, d.requestedBy ?? null, d.targetServerId, req.id);
+      await this.zdarzeniePrzeniesienia(req.subscriptionId, req.subscription.userId, 'MIGRATION_INTERNAL_QUEUED', {
+        requestId: req.id,
+        automatyczna: true,
+        stage: 'eksport',
+        eksportTaskId: zadanie.id,
+        queuedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      // Operacja na kopii tego konta w toku (np. ręczne „Odtwórz na innym węźle”) — spróbujemy w następnym przebiegu.
+      if ((err as { status?: number }).status === 409) return;
+      await this.porazkaPrzeniesienia(req.subscriptionId, req.subscription.userId, req.id, 'eksport', (err as Error).message);
+    }
+  }
+
+  /** Paczka 141 — postęp przeniesień w toku (co minutę, razem z kolejką wniosków). */
+  private async postepPrzeniesien(): Promise<void> {
+    if (!this.przeniesienie) return;
+    const wToku = await this.prisma.$queryRaw<Array<{ id: string; requestId: string; subscriptionId: string }>>`
+      SELECT q.id, q.details->>'requestId' AS "requestId", q."subscriptionId"
+      FROM "SubscriptionEvent" q
+      WHERE q.type = 'MIGRATION_INTERNAL_QUEUED'
+        AND q.details->>'automatyczna' = 'true'
+        AND NOT EXISTS (
+          SELECT 1 FROM "SubscriptionEvent" k
+          WHERE k."subscriptionId" = q."subscriptionId"
+            AND k.type IN ('MIGRATION_INTERNAL_COMPLETED', 'MIGRATION_INTERNAL_FAILED')
+            AND k.details->>'requestId' = q.details->>'requestId'
+        )
+      ORDER BY q."createdAt" ASC
+      LIMIT 50`;
+    for (const m of wToku) {
+      try {
+        await this.krokPrzeniesienia(m.requestId, m.subscriptionId);
+      } catch (err) {
+        this.logger.warn(`przeniesienie konta ${m.requestId}: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async krokPrzeniesienia(requestId: string, subscriptionId: string) {
+    const wniosek = await this.prisma.subscriptionEvent.findUnique({
+      where: { id: requestId },
+      include: { subscription: { select: { userId: true, account: { select: { id: true, serverId: true, daUsername: true } } } } },
+    });
+    if (!wniosek) return;
+    const userId = wniosek.subscription.userId;
+    const d = (wniosek.details ?? {}) as { targetServerId?: string; requestedBy?: string };
+    const zadania = await this.prisma.nodeTask.findMany({
+      where: { kind: NodeTaskKind.OFFSITE_RESTORE, payload: { path: ['migracja'], equals: requestId } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, status: true, payload: true, outputLog: true, errorMessage: true },
+    });
+    const tryb = (t: (typeof zadania)[number]) => (t.payload as { mode?: string } | null)?.mode;
+    const odtw = zadania.find((t) => tryb(t) === 'restore');
+    const eksp = zadania.find((t) => tryb(t) === 'eksport');
+
+    if (odtw) {
+      if (odtw.status === NodeTaskStatus.COMPLETED) {
+        // Przepięcie robi NodeTasksService przy raporcie zadania (VERRIS-OFFSITE-RESTORED) — tu tylko je potwierdzamy.
+        if (wniosek.subscription.account?.serverId === d.targetServerId) {
+          await this.zdarzeniePrzeniesienia(subscriptionId, userId, 'MIGRATION_INTERNAL_COMPLETED', {
+            requestId,
+            stage: 'gotowe',
+            toServerId: d.targetServerId,
+            completedAt: new Date().toISOString(),
+          });
+        } else {
+          await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'odtworzenie', 'Węzeł docelowy nie potwierdził założenia konta – konto zostaje na starym węźle.');
+        }
+      } else if (odtw.status === NodeTaskStatus.FAILED || odtw.status === NodeTaskStatus.CANCELLED) {
+        await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'odtworzenie', przyczynaBledu(odtw.outputLog, odtw.errorMessage) ?? 'Odtworzenie na węźle docelowym nie powiodło się.');
+      }
+      return;
+    }
+
+    if (!eksp) {
+      await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'eksport', 'Brak zadania kopii na węźle źródłowym.');
+      return;
+    }
+    if (eksp.status === NodeTaskStatus.FAILED || eksp.status === NodeTaskStatus.CANCELLED) {
+      await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'eksport', przyczynaBledu(eksp.outputLog, eksp.errorMessage) ?? 'Kopia konta na węźle źródłowym nie powiodła się.');
+      return;
+    }
+    if (eksp.status !== NodeTaskStatus.COMPLETED) return;
+
+    const daUser = (eksp.payload as { daUser?: string } | null)?.daUser ?? '';
+    const archiwum = archiwumZEksportu(eksp.outputLog, daUser);
+    if (!archiwum) {
+      await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'eksport', 'Węzeł źródłowy nie potwierdził wysłania kopii konta (brak VERRIS-OFFSITE-EXPORTED).');
+      return;
+    }
+    try {
+      await this.przeniesienie!.odtworzDoPrzeniesienia(subscriptionId, d.requestedBy ?? null, d.targetServerId ?? '', archiwum, requestId);
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) return;
+      await this.porazkaPrzeniesienia(subscriptionId, userId, requestId, 'odtworzenie', (err as Error).message);
+      return;
+    }
+    await this.zdarzeniePrzeniesienia(subscriptionId, userId, 'MIGRATION_INTERNAL_RESTORE_QUEUED', {
+      requestId,
+      stage: 'odtworzenie',
+      queuedAt: new Date().toISOString(),
+    });
+  }
+
+  private async porazkaPrzeniesienia(subscriptionId: string, userId: string, requestId: string, stage: 'eksport' | 'odtworzenie', error: string) {
+    this.logger.warn(`przeniesienie konta request=${requestId} etap=${stage}: ${error}`);
+    await this.zdarzeniePrzeniesienia(subscriptionId, userId, 'MIGRATION_INTERNAL_FAILED', {
+      requestId,
+      stage,
+      error,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  private async zdarzeniePrzeniesienia(subscriptionId: string, userId: string, type: string, details: Record<string, unknown>) {
+    await this.prisma.subscriptionEvent.create({ data: { subscriptionId, type, details: details as never } });
+    await this.audit.record({ action: type, userId, actorUserId: null, details: { subscriptionId, ...details } });
+  }
+
   /** Treść widzi klient jako swoją wiadomość — bez kodów zadań, id węzła, uwag o sekretach i powodu operatora. */
   private buildTicketMessage(
     type: string,
@@ -480,3 +624,11 @@ export class MigrationWorkerScheduler {
 
 }
 
+/** Paczka 141 — nazwa archiwum z raportu eksportu („VERRIS-OFFSITE-EXPORTED <login> <archiwum>”), tylko dla tego konta. */
+export function archiwumZEksportu(log: string | null | undefined, daUser: string): string | null {
+  if (!daUser) return null;
+  const linie = [...(log ?? '').matchAll(/^VERRIS-OFFSITE-EXPORTED (\S+) (\S+)\s*$/gm)];
+  const m = linie.reverse().find((l) => l[1] === daUser);
+  if (!m || !ARCHIVE_RE.test(m[2]) || m[2].includes('..')) return null;
+  return m[2];
+}

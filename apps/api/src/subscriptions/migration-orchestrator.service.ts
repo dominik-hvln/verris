@@ -247,7 +247,7 @@ export class MigrationOrchestratorService {
           AND NOT EXISTS (
             SELECT 1 FROM "SubscriptionEvent" f
             WHERE f."subscriptionId" = r."subscriptionId"
-              AND f.type = 'MIGRATION_INTERNAL_FAILED'
+              AND f.type IN ('MIGRATION_INTERNAL_FAILED', 'MIGRATION_INTERNAL_COMPLETED')
               AND f.details->>'requestId' = r.id
           )
           AND NOT EXISTS (
@@ -256,11 +256,13 @@ export class MigrationOrchestratorService {
             WHERE q."subscriptionId" = r."subscriptionId"
               AND q.type = 'MIGRATION_INTERNAL_QUEUED'
               AND q.details->>'requestId' = r.id
+              -- Paczka 141: przeniesienie automatyczne kończy się zdarzeniem COMPLETED/FAILED (wyżej), nie zgłoszeniem.
+              AND COALESCE(q.details->>'automatyczna', 'false') <> 'true'
               AND (t.id IS NULL OR t.status = 'CLOSED')
           )
         LIMIT 1`;
       if (otwarte.length > 0) {
-        throw new ConflictException('Migracja tej usługi jest już zlecona – poczekaj na zamknięcie zgłoszenia przeniesienia.');
+        throw new ConflictException('Przeniesienie tej usługi jest już w toku – poczekaj na jego zakończenie.');
       }
       return tx.subscriptionEvent.create({
         data: {
@@ -2070,7 +2072,7 @@ export class MigrationOrchestratorService {
  * PB-44 — migrację wewnętrzną zleca obsługa. W zdarzeniach są: wewnętrzny powód operatora (`notes`), id węzła
  * docelowego, id operatora, login konta na węźle i surowy błąd kopii — klient dostaje tylko to, co jego dotyczy.
  */
-const POLA_MIGRACJI_WEWNETRZNEJ_DLA_KLIENTA = ['requestId', 'ticketId', 'requestedAt', 'queuedAt', 'createdAt', 'accountDomain', 'backupTriggered', 'stage'];
+const POLA_MIGRACJI_WEWNETRZNEJ_DLA_KLIENTA = ['requestId', 'ticketId', 'requestedAt', 'queuedAt', 'createdAt', 'completedAt', 'accountDomain', 'backupTriggered', 'stage'];
 
 function tylkoDlaKlienta(details: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!details) return null;

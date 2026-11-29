@@ -40,7 +40,7 @@ export function InternalMigrationForm({
         });
         setBusy(false);
         if ('error' in res) setMsg({ type: 'err', text: res.error });
-        else setMsg({ type: 'ok', text: 'Zlecono migrację wewnętrzną. Worker przygotuje backup i ticket.' });
+        else setMsg({ type: 'ok', text: 'Zlecono przeniesienie konta. Kopia, odtworzenie na nowym węźle i przepięcie DNS wykonają się same – postęp w „Przebieg migracji”.' });
       }}
     >
       {/* Etykieta obok, nie owijająca — klik w listę nie może ponownie aktywować przycisku. */}

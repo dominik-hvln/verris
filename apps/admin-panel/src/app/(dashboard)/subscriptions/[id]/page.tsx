@@ -394,6 +394,7 @@ export default async function AdminSubscriptionDetailPage({
                 <span className="w-[150px] shrink-0 font-mono text-xs text-muted-foreground">{kiedy(row.createdAt)}</span>
                 <span className="flex-1 font-mono text-[13px]">{row.type}</span>
                 {row.details?.ticketId ? <span className="text-xs text-muted-foreground">zgłoszenie {String(row.details.ticketId).slice(0, 8)}</span> : null}
+                {row.details?.error ? <span className="max-w-[420px] text-xs text-crit">{String(row.details.error)}</span> : null}
               </div>
             ))}
           </section>

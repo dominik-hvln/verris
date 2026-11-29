@@ -66,11 +66,53 @@ export class OdtworzenieNaWezleService {
     return this.zlec(subscriptionId, actorUserId, input.targetServerId, { mode: 'restore', archive, snapshot: snapshotLubNic(input.snapshot) });
   }
 
+  /**
+   * Paczka 141 (G-7) — przeniesienie konta na inny węzeł bez zgłoszenia, krok 1: świeża kopia konta na węźle
+   * ŹRÓDŁOWYM do magazynu off-site (node-account-restore.sh, tryb eksport). Źródło musi działać – po awarii węzła
+   * zostaje ścieżka „Odtwórz na innym węźle” z ostatniej kopii nocnej.
+   */
+  async eksportDoPrzeniesienia(subscriptionId: string, actorUserId: string | null, targetServerId: string, migracja: string) {
+    const { account } = await this.konto(subscriptionId);
+    if (!account.serverId || targetServerId === account.serverId) throw new BadRequestException('Wybierz inny węzeł niż obecny.');
+    if (!prefiks(account.server?.hostname)) throw new BadRequestException('Węzeł źródłowy nie ma nazwy hosta – nie da się ustalić, gdzie leżą jego kopie off-site.');
+    const zrodlo = account.server?.status;
+    if (zrodlo !== ServerStatus.ACTIVE && zrodlo !== ServerStatus.MAINTENANCE) {
+      throw new BadRequestException('Węzeł źródłowy nie działa – użyj „Odtwórz na innym węźle” (ostatnia kopia off-site).');
+    }
+    const cel = await this.prisma.server.findUnique({ where: { id: targetServerId }, select: { status: true } });
+    if (!cel || cel.status !== ServerStatus.ACTIVE) throw new BadRequestException('Węzeł docelowy musi być aktywny.');
+    await this.bezOperacjiWToku(account.id);
+    return this.prisma.nodeTask.create({
+      data: {
+        serverId: account.serverId,
+        accountId: account.id,
+        kind: NodeTaskKind.OFFSITE_RESTORE,
+        status: NodeTaskStatus.QUEUED,
+        requestedById: actorUserId,
+        payload: { mode: 'eksport', daUser: account.daUsername, przeniesienie: '1', migracja, celServerId: targetServerId },
+      },
+    });
+  }
+
+  /** Paczka 141 — krok 2: odtworzenie wyeksportowanej kopii na węźle docelowym (H-16, ten sam tryb restore). */
+  async odtworzDoPrzeniesienia(subscriptionId: string, actorUserId: string | null, targetServerId: string, archive: string, migracja: string) {
+    if (!ARCHIVE_RE.test(archive) || archive.includes('..') || archive.includes('/')) throw new BadRequestException('Nieprawidłowa nazwa archiwum.');
+    return this.zlec(subscriptionId, actorUserId, targetServerId, { mode: 'restore', archive }, { migracja });
+  }
+
+  private async bezOperacjiWToku(accountId: string) {
+    const wToku = await this.prisma.nodeTask.findFirst({
+      where: { accountId, kind: NodeTaskKind.OFFSITE_RESTORE, status: { in: [NodeTaskStatus.QUEUED, NodeTaskStatus.RUNNING] } },
+    });
+    if (wToku) throw new ConflictException('Operacja na kopii off-site tego konta jest już w toku.');
+  }
+
   private async zlec(
     subscriptionId: string,
-    actorUserId: string,
+    actorUserId: string | null,
     targetServerId: string,
     dane: { mode: 'list' | 'restore'; archive?: string; snapshot?: string },
+    dodatkowe: Record<string, string> = {},
   ) {
     const { sub, account } = await this.konto(subscriptionId);
     const src = prefiks(account.server?.hostname);
@@ -78,11 +120,8 @@ export class OdtworzenieNaWezleService {
     if (targetServerId === account.serverId) throw new BadRequestException('Wybierz inny węzeł niż obecny.');
     const cel = await this.prisma.server.findUnique({ where: { id: targetServerId } });
     if (!cel || cel.status !== ServerStatus.ACTIVE) throw new BadRequestException('Węzeł docelowy musi być aktywny.');
-    const wToku = await this.prisma.nodeTask.findFirst({
-      where: { accountId: account.id, kind: NodeTaskKind.OFFSITE_RESTORE, status: { in: [NodeTaskStatus.QUEUED, NodeTaskStatus.RUNNING] } },
-    });
-    if (wToku) throw new ConflictException('Operacja na kopii off-site tego konta jest już w toku.');
-    const payload: Record<string, string> = { mode: dane.mode, daUser: account.daUsername, sourcePrefix: src, przeniesienie: '1' };
+    await this.bezOperacjiWToku(account.id);
+    const payload: Record<string, string> = { ...dodatkowe, mode: dane.mode, daUser: account.daUsername, sourcePrefix: src, przeniesienie: '1' };
     // Audyt 13.10 (#11): źródło z własnymi danymi kopii — węzeł docelowy pobiera subkonto TYLKO DO ODCZYTU źródła
     // i jego klucz crypt na czas zadania (GET /agent/tasks/offsite-restore/zrodlo/:id), sekrety nie trafiają do payloadu.
     if (account.serverId && (await this.offsite?.odtworzeniePotrzebujeDanychZrodla(account.serverId, cel.id))) {

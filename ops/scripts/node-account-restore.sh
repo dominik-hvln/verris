@@ -208,6 +208,32 @@ cmd_archiwum() {
   printf 'VERRIS-ORPHAN-ARCHIVED %s %s\n' "$user" "$cel"
 }
 
+# Paczka 141 (G-7) — przeniesienie konta na inny węzeł bez zgłoszenia: na węźle ŹRÓDŁOWYM świeża kopia konta trafia do
+# magazynu off-site pod bieżącą kopię konta (ta sama ścieżka co node-offsite-backup.sh: <prefiks>/<login>/backups/),
+# a poprzednia wersja do <prefiks>-versions/<RRRRMMDD>/ (rclone --backup-dir, https://rclone.org/docs/#backup-dir-dir).
+# Węzeł docelowy odtwarza ją trybem restore (H-16). admin-backup jak w cmd_archiwum (oficjalne CLI DirectAdmina).
+cmd_eksport() {
+  local user="$1" owner adir f nazwa
+  [ -f "$DA_DIR/data/users/$user/user.conf" ] || fail "konta $user nie ma na tym węźle"
+  owner="$(sed -n 's/^creator=//p' "$DA_DIR/data/users/$user/user.conf" | head -1)"
+  [[ "$owner" =~ ^[a-z][a-z0-9]{0,15}$ ]] || owner=admin
+  adir="$HOME_DIR/${owner}/admin_backups"
+  [ -d "$adir" ] || install -d -m 0700 -o "$owner" -g "$owner" "$adir"
+  rm -f "$adir"/user."$owner"."$user".tar.*
+  "$DA_BIN" admin-backup --destination="$adir" --user="$user" >&2 || fail "admin-backup $user nie powiódł się"
+  f="$(ls -1 "$adir"/user."$owner"."$user".tar.* 2>/dev/null | head -1 || true)"
+  { [ -n "$f" ] && [ -s "$f" ]; } || fail "brak archiwum $user po admin-backup"
+  nazwa="$(basename "$f")"
+  log "wysyłam ${nazwa} -> $(remote_path "$user")"
+  if ! rclone copyto "$f" "$(remote_path "$user")${nazwa}" --retries 3 --low-level-retries 10 \
+      --backup-dir "${RCLONE_REMOTE}${BACKUP_PREFIX}-versions/$(date -u +%Y%m%d)"; then
+    rm -f -- "$f"
+    fail "wysłanie kopii konta $user do magazynu off-site nieudane"
+  fi
+  rm -f -- "$f"
+  printf 'VERRIS-OFFSITE-EXPORTED %s %s\n' "$user" "$nazwa"
+}
+
 # Audyt 13.10 (#11) — źródło (H-16) z własnymi danymi kopii: subkonto Storage Boxa TYLKO DO ODCZYTU i klucz crypt
 # węzła źródłowego pobrane z control-plane na czas zadania (verris-fetch, podpis). Remote'y rclone z samych zmiennych
 # środowiska (https://rclone.org/docs/#config-file — RCLONE_CONFIG_<NAZWA>_<OPCJA>), hasła zaciemnione przez
@@ -255,7 +281,7 @@ check_args() {
 }
 
 # Tryb agenta: bez argumentow, parametry z ENV (zadanie OFFSITE_RESTORE).
-#   OFR_MODE=list|fetch|restore|archiwum  OFR_USER=<da user>  OFR_ARCHIVE=<plik>  OFR_SNAPSHOT=<YYYYMMDD>
+#   OFR_MODE=list|fetch|restore|archiwum|eksport  OFR_USER=<da user>  OFR_ARCHIVE=<plik>  OFR_SNAPSHOT=<YYYYMMDD>
 #   H-16 (odtworzenie na innym węźle): OFR_SOURCE_PREFIX=nodes/<węzeł źródłowy>  OFR_IP=<IP tego węzła>
 #   — kopie czytane z prefiksu węzła źródłowego (ta sama flota = ten sam remote crypt), restore tylko z OFR_IP.
 if [ $# -eq 0 ] && [ -n "${OFR_MODE:-}" ]; then
@@ -268,7 +294,9 @@ if [ $# -eq 0 ] && [ -n "${OFR_MODE:-}" ]; then
     restore) [ -n "${OFR_IP:-}" ] || fail "restore z panelu tylko na inny węzeł (OFR_IP)"
              cmd_restore "$OFR_USER" "${OFR_ARCHIVE:?OFR_ARCHIVE wymagane}" "${OFR_SNAPSHOT:-}" "$OFR_IP" ;;
     archiwum) cmd_archiwum "$OFR_USER" ;;
-    *)       fail "nieznany OFR_MODE: $OFR_MODE (list|fetch|restore|archiwum)" ;;
+    eksport) [ -z "${OFR_SOURCE_PREFIX:-}" ] || fail "eksport tylko z własnego prefiksu węzła"
+             cmd_eksport "$OFR_USER" ;;
+    *)       fail "nieznany OFR_MODE: $OFR_MODE (list|fetch|restore|archiwum|eksport)" ;;
   esac
   exit 0
 fi

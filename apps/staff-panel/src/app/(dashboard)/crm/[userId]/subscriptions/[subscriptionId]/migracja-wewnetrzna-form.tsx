@@ -13,8 +13,8 @@ export interface WezelDocelowy {
 const MIN_POWOD = 10;
 
 /**
- * PB-44 — zlecenie migracji wewnętrznej (G-7) przez pracownika obsługi. Worker robi kopię konta i zakłada
- * zgłoszenie do przeniesienia. Wymaga powodu (dziennik) i drugiego kliknięcia (potwierdzenie w panelu,
+ * PB-44 — zlecenie migracji wewnętrznej (G-7) przez pracownika obsługi. Paczka 141: przeniesienie automatyczne –
+ * kopia konta na obecnym węźle, odtworzenie na docelowym, przepięcie konta i DNS (bez zgłoszenia). Wymaga powodu (dziennik) i drugiego kliknięcia (potwierdzenie w panelu,
  * bez okna przeglądarki).
  */
 export function MigracjaWewnetrznaForm({
@@ -53,7 +53,7 @@ export function MigracjaWewnetrznaForm({
     setPotwierdz(false);
     if (!r.ok) return setMsg({ ok: false, text: r.error });
     setZlecono(true);
-    setMsg({ ok: true, text: "Zlecono migrację wewnętrzną. Worker przygotuje kopię konta i zgłoszenie – zobaczysz je w historii migracji." });
+    setMsg({ ok: true, text: "Zlecono przeniesienie konta. Kopia, odtworzenie na nowym węźle i przepięcie DNS wykonają się same – postęp w historii migracji." });
   };
 
   return (
@@ -87,8 +87,8 @@ export function MigracjaWewnetrznaForm({
       {potwierdz && wybrany ? (
         <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100">
           <p>
-            Przenieść konto <span className="font-mono">{domain}</span> na węzeł <strong>{nazwa(wybrany)}</strong>? Powstanie kopia konta
-            i zgłoszenie do przeniesienia.
+            Przenieść konto <span className="font-mono">{domain}</span> na węzeł <strong>{nazwa(wybrany)}</strong>? Powstanie świeża kopia konta,
+            a konto zostanie odtworzone na nowym węźle i przepięte automatycznie.
           </p>
           <div className="flex gap-2">
             <button

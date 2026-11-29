@@ -114,7 +114,7 @@ describe('K2 – odmowy zmiany właściciela usługi', () => {
 
   it.each([
     ['migracje', /przenoszenie strony/],
-    ['przeniesieniaKonta', /przeniesienia konta/],
+    ['przeniesieniaKonta', /przeniesienie konta/],
     ['odtworzenia', /odtwarzanie kopii/],
     ['ssl', /certyfikatu SSL/],
     ['wnioski', /wniosek operatora/],

@@ -794,7 +794,7 @@ describe('requestInternalMigrationByAdmin – walidacja węzła docelowego (PB-4
 
   it('otwarty wniosek dla tej usługi → 409, bez drugiego wniosku (szczegóły w testach integracyjnych)', async () => {
     const { svc, prisma, audit } = przygotuj({ otwarty: true });
-    await expect(svc.requestInternalMigrationByAdmin('s1', 'op', { targetServerId: 'n2', notes: 'Węzeł n1 przeciążony' })).rejects.toThrow(/już zlecona/);
+    await expect(svc.requestInternalMigrationByAdmin('s1', 'op', { targetServerId: 'n2', notes: 'Węzeł n1 przeciążony' })).rejects.toThrow(/już w toku/);
     expect(prisma.$executeRaw).toHaveBeenCalled();
     expect(prisma.subscriptionEvent.create).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();

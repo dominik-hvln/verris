@@ -115,7 +115,7 @@ export function odmowyZmianyWlasciciela(s: StanZmianyWlasciciela, teraz = Date.n
     odmowy.push('Do odnowienia została mniej niż doba – trwa automatyczne odnowienie. Przenieś usługę po nim.');
   }
   if (s.wToku.migracje > 0) odmowy.push('Trwa przenoszenie strony do tej usługi – poczekaj na koniec migracji albo ją anuluj.');
-  if (s.wToku.przeniesieniaKonta > 0) odmowy.push('Czeka zlecenie przeniesienia konta – poczekaj, aż zostanie przyjęte.');
+  if (s.wToku.przeniesieniaKonta > 0) odmowy.push('Trwa przeniesienie konta na inny serwer – poczekaj, aż się zakończy.');
   if (s.wToku.odtworzenia > 0) odmowy.push('Trwa odtwarzanie kopii konta – poczekaj na koniec.');
   if (s.wToku.ssl > 0) odmowy.push('Zamówienie certyfikatu SSL jest w toku – poczekaj na jego instalację albo niepowodzenie.');
   if (s.wToku.wnioski > 0) odmowy.push('Na tę usługę czeka wniosek operatora – najpierw go rozstrzygnij.');
@@ -201,11 +201,26 @@ export class ZmianaWlascicielaService {
       SELECT COUNT(*) AS n FROM "SubscriptionEvent" r
       WHERE r."subscriptionId" = ${subscriptionId}
         AND r.type IN ('MIGRATION_EXTERNAL_REQUESTED', 'MIGRATION_INTERNAL_REQUESTED')
-        AND NOT EXISTS (
-          SELECT 1 FROM "SubscriptionEvent" p
-          WHERE p."subscriptionId" = r."subscriptionId"
-            AND p.type IN ('MIGRATION_EXTERNAL_QUEUED', 'MIGRATION_EXTERNAL_FAILED', 'MIGRATION_INTERNAL_QUEUED', 'MIGRATION_INTERNAL_FAILED')
-            AND p.details->>'requestId' = r.id
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM "SubscriptionEvent" p
+            WHERE p."subscriptionId" = r."subscriptionId"
+              AND p.type IN ('MIGRATION_EXTERNAL_QUEUED', 'MIGRATION_EXTERNAL_FAILED', 'MIGRATION_INTERNAL_QUEUED', 'MIGRATION_INTERNAL_FAILED')
+              AND p.details->>'requestId' = r.id
+          )
+          -- Paczka 141: przeniesienie konta automatyczne trwa od QUEUED do COMPLETED/FAILED.
+          OR (
+            EXISTS (
+              SELECT 1 FROM "SubscriptionEvent" q
+              WHERE q."subscriptionId" = r."subscriptionId" AND q.type = 'MIGRATION_INTERNAL_QUEUED'
+                AND q.details->>'requestId' = r.id AND q.details->>'automatyczna' = 'true'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM "SubscriptionEvent" k
+              WHERE k."subscriptionId" = r."subscriptionId" AND k.type IN ('MIGRATION_INTERNAL_COMPLETED', 'MIGRATION_INTERNAL_FAILED')
+                AND k.details->>'requestId' = r.id
+            )
+          )
         )`;
     const przeniesieniaKonta = Number(oczekujace?.n ?? 0);
     const odtworzenia = await db.hostingRestoreJob.count({ where: { subscriptionId, status: { in: ODTWORZENIE_W_TOKU } } });
