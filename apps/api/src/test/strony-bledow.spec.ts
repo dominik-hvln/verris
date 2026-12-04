@@ -18,11 +18,16 @@ const FRAGMENT = PROFIL.slice(
   PROFIL.indexOf('# -----------------------------------------------------------------------------\n# Strona zawieszonego konta'),
 );
 
-function wezel(opcje: { budowaDziala?: boolean; domeny?: string } = {}) {
+function wezel(opcje: { budowaDziala?: boolean; domeny?: string; htaccess?: Record<string, string>; httpdKonta?: string } = {}) {
   const { budowaDziala = true, domeny = 'd3.hvln.pl\ntest2.d3.hvln.pl\n' } = opcje;
   const k = mkdtempSync(join(tmpdir(), 'bledy-'));
   for (const d of ['extra', 'custom', 'cb', 'bin', 'users/admin']) mkdirSync(join(k, d), { recursive: true });
   writeFileSync(join(k, 'users/admin/domains.list'), domeny);
+  for (const [domena, tresc] of Object.entries(opcje.htaccess ?? {})) {
+    mkdirSync(join(k, 'home/admin/domains', domena, 'public_html'), { recursive: true });
+    writeFileSync(join(k, 'home/admin/domains', domena, 'public_html/.htaccess'), tresc);
+  }
+  if (opcje.httpdKonta !== undefined) writeFileSync(join(k, 'users/admin/httpd.conf'), opcje.httpdKonta);
   // Vhosty DA są przypięte do IP konta — t1 06.10: zapytanie na 127.0.0.1 dostawało 404 domyślnego vhosta serwera.
   writeFileSync(join(k, 'users/admin/user.conf'), 'usertype=user\nip=2.28.204.249\n');
   // Stan po A3 (CacheRoot) i po pierwszej wersji (ErrorDocument w pliku globalnym) — cudza treść musi zostać.
@@ -41,6 +46,7 @@ function wezel(opcje: { budowaDziala?: boolean; domeny?: string } = {}) {
   writeFileSync(
     join(k, 'bin/curl'),
     `#!/usr/bin/env bash\necho "curl $*" >> "${k}/curl.log"\n` +
+      `if [[ "$*" == *'/verris-bledy/404.html'* ]]; then cat "${k}/www/verris-bledy/404.html"; printf '\\n200'; exit 0; fi\n` +
       `if [[ "$*" == *':443:2.28.204.249 '* ]] && grep -qx 'ErrorDocument 404 /verris-bledy/404.html' "${k}/vhost.conf" 2>/dev/null; then cat "${k}/www/verris-bledy/404.html"\n` +
       `else echo '<html><body><h1>404 Not Found</h1>Proudly powered by LiteSpeed Web Server</body></html>'; fi\nprintf '\\n404'\n`,
   );
@@ -59,6 +65,7 @@ function wezel(opcje: { budowaDziala?: boolean; domeny?: string } = {}) {
           VERRIS_LSWSCTRL: join(k, 'lswsctrl'),
           VERRIS_CB_BUILD: join(k, 'cb/build'),
           VERRIS_DA_USERS: join(k, 'users'),
+          VERRIS_ERR_HOME: join(k, 'home'),
           VERRIS_ERR_WAIT: '0',
         },
       },
@@ -135,5 +142,37 @@ describe('Profil węzła – strony błędów serwera WWW bez nazwy producenta',
     expect(wyjscie).not.toContain('[OK]');
     expect(wyjscie).toContain('[WARN] Strony błędów: brak domeny hostowanej');
     expect(w.czytaj('curl.log')).toBe('');
+  });
+
+  // Paczka 142 — t2 04.12: profil po przejściu na Apache meldował FAIL, bo jweb.pl (WordPress) sam obsługuje 404.
+  const WORDPRESS = '# BEGIN WordPress\nRewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule . /index.php [L]\n# END WordPress\n';
+
+  it('domena z WordPressem (RewriteRule) pominięta – sprawdzana pierwsza domena bez własnej obsługi 404', () => {
+    const w = wezel({ domeny: 'jweb.pl\nd3.hvln.pl\n', htaccess: { 'jweb.pl': WORDPRESS, 'd3.hvln.pl': 'Options -Indexes\n' } });
+    const { wyjscie } = w.przebieg();
+    expect(w.czytaj('curl.log')).not.toContain('jweb.pl');
+    expect(w.czytaj('curl.log')).toMatch(/https:\/\/d3\.hvln\.pl\/verris-sprawdz-404-\d+/);
+    expect(wyjscie).toContain('[OK] Strony błędów Verris 403/404');
+    expect(wyjscie).not.toContain('[FAIL]');
+  });
+
+  it('wszystkie domeny z własną obsługą 404 – [OK] po ErrorDocument w vhoście konta i stronach pod /verris-bledy/', () => {
+    const w = wezel({
+      domeny: 'jweb.pl\n',
+      htaccess: { 'jweb.pl': WORDPRESS },
+      httpdKonta: '<VirtualHost 2.28.204.249:443>\n\tServerName www.jweb.pl\n\tErrorDocument 404 /verris-bledy/404.html\n</VirtualHost>\n',
+    });
+    const { wyjscie } = w.przebieg();
+    expect(w.czytaj('curl.log')).toMatch(/--resolve jweb\.pl:443:2\.28\.204\.249 .*https:\/\/jweb\.pl\/verris-bledy\/404\.html/);
+    expect(w.czytaj('curl.log')).not.toContain('verris-sprawdz-404');
+    expect(wyjscie).toMatch(/\[OK\] Strony błędów Verris w vhostach .*własną obsługę 404/);
+    expect(wyjscie).not.toContain('[FAIL]');
+  });
+
+  it('wszystkie domeny z własną obsługą 404, ale vhost konta bez ErrorDocument Verris – [FAIL]', () => {
+    const w = wezel({ domeny: 'jweb.pl\n', htaccess: { 'jweb.pl': 'ErrorDocument 404 /moje-404.html\n' }, httpdKonta: '<VirtualHost 2.28.204.249:443>\n</VirtualHost>\n' });
+    const { wyjscie } = w.przebieg();
+    expect(wyjscie).not.toContain('[OK] Strony błędów Verris');
+    expect(wyjscie).toMatch(/\[FAIL\] Strony błędów: domeny węzła mają własną obsługę 404, a vhost jweb\.pl nie ma ErrorDocument Verris/);
   });
 });

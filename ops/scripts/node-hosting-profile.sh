@@ -2556,20 +2556,51 @@ ErrorDocument 504 $url/504.html
     log_fail "Strony błędów: w $dir jest nazwa producenta serwera"
     return 0
   fi
-  # Efekt u klienta: domena hostowana z DA (pierwsza z domains.list) na adresie IP jej konta, losowa ścieżka.
+  # Efekt u klienta: domena hostowana z DA na adresie IP jej konta, losowa ścieżka.
   # Vhosty DA są przypięte do IP konta (<VirtualHost |IP|:|PORT_443|> w szablonach,
   # https://docs.directadmin.com/webservices/apache/customizing.html) — zapytanie na 127.0.0.1 trafia
   # w domyślny vhost serwera i daje jego 404 (t1 06.10: fałszywy FAIL, a strona klienta pokazywała Verris).
-  local uc ip=""
+  # Paczka 142 (t2 04.12: fałszywy FAIL na jweb.pl z WordPressem) — domena, której .htaccess przepisuje adresy
+  # (RewriteRule, np. WordPress → index.php) albo ma własny ErrorDocument, sama obsługuje 404 i strony Verris nie
+  # pokaże; tak ma być (ErrorDocument klienta ma pierwszeństwo). Do sprawdzenia bierzemy domenę bez tego.
+  local uc ip="" d htx zast_dom="" zast_ip="" zast_user=""
   domena="${VERRIS_ERR_DOMAIN:-}"
-  for uc in "$users"/*/user.conf; do
-    [ -f "$uc" ] || continue
-    [ -n "$domena" ] || domena="$(awk 'NF { print; exit }' "${uc%/user.conf}/domains.list" 2>/dev/null || true)"
-    [ -n "$domena" ] || continue
-    grep -qxF "$domena" "${uc%/user.conf}/domains.list" 2>/dev/null || continue
-    ip="$(sed -n 's/^ip=//p' "$uc" | head -n1)"
-    break
-  done
+  local home="${VERRIS_ERR_HOME:-/home}"
+  if [ -z "$domena" ]; then
+    for uc in "$users"/*/user.conf; do
+      [ -f "$uc" ] || continue
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        htx="$home/$(basename "${uc%/user.conf}")/domains/$d/public_html/.htaccess"
+        if [ -f "$htx" ] && grep -qiE '^[[:space:]]*(RewriteRule|ErrorDocument[[:space:]]+404)' "$htx" 2>/dev/null; then
+          [ -n "$zast_dom" ] || { zast_dom="$d"; zast_ip="$(sed -n 's/^ip=//p' "$uc" | head -n1)"; zast_user="$(basename "${uc%/user.conf}")"; }
+          continue
+        fi
+        domena="$d"; ip="$(sed -n 's/^ip=//p' "$uc" | head -n1)"
+        break 2
+      done < <(awk 'NF' "${uc%/user.conf}/domains.list" 2>/dev/null)
+    done
+  else
+    for uc in "$users"/*/user.conf; do
+      [ -f "$uc" ] || continue
+      grep -qxF "$domena" "${uc%/user.conf}/domains.list" 2>/dev/null || continue
+      ip="$(sed -n 's/^ip=//p' "$uc" | head -n1)"
+      break
+    done
+  fi
+  if [ -z "$domena" ] && [ -n "$zast_dom" ]; then
+    # Każda domena ma własną obsługę 404 — sprawdzamy to, co da się sprawdzić: ErrorDocument Verris w wygenerowanym
+    # vhoście konta (users/<login>/httpd.conf, plik DirectAdmina) i katalog stron Verris pod /verris-bledy/ domeny.
+    odp="$(curl -sk -m 10 --resolve "$zast_dom:443:${zast_ip:-127.0.0.1}" -w '\n%{http_code}' \
+      "https://$zast_dom$url/404.html" 2>/dev/null || true)"
+    if grep -qE "^[[:space:]]*ErrorDocument[[:space:]]+404[[:space:]]+$url/404\.html[[:space:]]*$" "$users/$zast_user/httpd.conf" 2>/dev/null \
+        && [ "${odp##*$'\n'}" = "200" ] && grep -q 'verris-error-page' <<<"$odp"; then
+      log_ok "Strony błędów Verris w vhostach (ErrorDocument w vhoście $zast_dom, strony pod $url/) — domeny węzła mają własną obsługę 404 (.htaccess), więc ich 404 pokazuje aplikacja"
+      return 0
+    fi
+    log_fail "Strony błędów: domeny węzła mają własną obsługę 404, a vhost $zast_dom nie ma ErrorDocument Verris albo $url/404.html nie działa (kod ${odp##*$'\n'})"
+    return 0
+  fi
   ip="${ip:-127.0.0.1}"
   if [ -z "$domena" ]; then
     log_warn "Strony błędów: brak domeny hostowanej do sprawdzenia efektu — ErrorDocument w $vh niesprawdzony"
